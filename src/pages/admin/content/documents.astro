@@ -13,6 +13,10 @@ let message = '';
 let messageType: 'success' | 'error' | '' = '';
 
 const categories = ['Committee', 'AGM', 'General'];
+// Minutes: once one of these is published, offer to email members about it
+const minutesCategories = ['Committee', 'AGM'];
+let savedId: string | null = url.searchParams.get('saved');
+let offerDocument: any = null;
 
 // Handle form submission
 if (Astro.request.method === 'POST' && db) {
@@ -33,12 +37,12 @@ if (Astro.request.method === 'POST' && db) {
         message = 'Title, category, document URL, and date are required.';
         messageType = 'error';
       } else if (formAction === 'create') {
-        await db.prepare(
+        const created = await db.prepare(
           `INSERT INTO member_documents (title, category, document_url, document_date, description, published, updated_at, updated_by)
            VALUES (?, ?, ?, ?, ?, ?, datetime('now'), ?)`
         ).bind(title, category, documentUrl, documentDate, description, published, updatedBy).run();
-        message = 'Document created successfully.';
-        messageType = 'success';
+        // Back to the list (not a blank form), where minutes get the offer to email members
+        return Astro.redirect(`/admin/content/documents?saved=${created.meta?.last_row_id ?? ''}`);
       } else {
         const id = formData.get('id');
         await db.prepare(
@@ -46,8 +50,7 @@ if (Astro.request.method === 'POST' && db) {
            SET title = ?, category = ?, document_url = ?, document_date = ?, description = ?, published = ?, updated_at = datetime('now'), updated_by = ?
            WHERE id = ?`
         ).bind(title, category, documentUrl, documentDate, description, published, updatedBy, id).run();
-        message = 'Document updated successfully.';
-        messageType = 'success';
+        return Astro.redirect(`/admin/content/documents?saved=${id}`);
       }
     } else if (formAction === 'delete') {
       const id = formData.get('id');
@@ -63,6 +66,7 @@ if (Astro.request.method === 'POST' && db) {
       ).bind(newPublished, id).run();
       message = newPublished ? 'Document published.' : 'Document unpublished.';
       messageType = 'success';
+      savedId = newPublished ? String(id) : null;
     }
   } catch (e: any) {
     message = e.message || 'An error occurred.';
@@ -88,6 +92,24 @@ if (db) {
 
     if (editId) {
       editDocument = await db.prepare('SELECT * FROM member_documents WHERE id = ?').bind(editId).first();
+    }
+
+    if (savedId) {
+      const saved = await db.prepare('SELECT * FROM member_documents WHERE id = ?').bind(savedId).first();
+      if (saved) {
+        if (!message) {
+          message = saved.published
+            ? `${saved.title} saved and published.`
+            : `${saved.title} saved as a draft. Members cannot see it until it is published.`;
+          messageType = 'success';
+        }
+        if (saved.published && minutesCategories.includes(saved.category)) {
+          const already = await db.prepare(
+            `SELECT COUNT(*) AS n FROM sent_emails WHERE email_type = ? AND status = 'sent'`
+          ).bind(`document_notice_${saved.id}`).first();
+          if (!already?.n) offerDocument = saved;
+        }
+      }
     }
   } catch (e) {
     console.error('Error fetching documents:', e);
@@ -342,6 +364,18 @@ function formatDisplayDate(dateStr: string | null): string {
       </div>
     ) : (
       <div class="list-section">
+        {offerDocument && (
+          <div class="notify-offer">
+            <p>
+              <strong>Email members about these minutes?</strong>
+              Every current member who has agreed to email gets a short message with a link to {offerDocument.title}.
+              You will see the number of recipients and can send yourself a test before anything goes out.
+            </p>
+            <button type="button" class="btn btn-primary notify-btn" data-id={offerDocument.id} data-title={offerDocument.title}>
+              Email members
+            </button>
+          </div>
+        )}
         <div class="list-header">
           <div class="list-header-left">
             <p>{documents.length} document{documents.length !== 1 ? 's' : ''}</p>
@@ -567,6 +601,20 @@ function formatDisplayDate(dateStr: string | null): string {
     box-shadow: 0 20px 50px rgba(0,0,0,0.25);
   }
   .notify-dialog::backdrop { background: rgba(0,0,0,0.4); }
+  .notify-offer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 1rem;
+    margin-bottom: 1.5rem;
+    border: 1px solid #1e5631;
+    border-radius: 8px;
+    background: #f3f8f4;
+  }
+  .notify-offer p { margin: 0; flex: 1 1 320px; font-size: 0.95rem; line-height: 1.5; }
+  .notify-offer strong { display: block; }
   .notify-dialog h3 { margin: 0 0 0.25rem; }
   .notify-doc { margin: 0 0 1rem; color: #555; }
   .notify-status { font-size: 0.95rem; line-height: 1.5; }
