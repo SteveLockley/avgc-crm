@@ -119,6 +119,6 @@ describe('document notice email', () => {
     expect(html).toContain('href="https://www.alnmouthvillage.golf/members/documents/view/13"');
     expect(html).not.toContain('sharepoint.com');
     expect(html).toContain('Tuesday 24 November 2026');
-    expect(html).toContain('First time? Create account');
+    expect(html).toContain('we will email you a link that signs you in');
   });
 });

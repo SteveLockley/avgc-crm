@@ -1,6 +1,6 @@
 ---
 import PublicLayout from '../../../layouts/PublicLayout.astro';
-import { verifyRegistration } from '../../../lib/member-auth';
+import { verifyRegistration, MEMBER_SESSION_COOKIE, memberSessionCookieOptions } from '../../../lib/member-auth';
 
 const { token } = Astro.params;
 const db = Astro.locals.runtime?.env?.DB;
@@ -19,13 +19,7 @@ if (!token) {
 
   if (result.success && result.sessionToken) {
     // Set session cookie (1 year)
-    Astro.cookies.set('avgc_member_session', result.sessionToken, {
-      httpOnly: true,
-      secure: import.meta.env.PROD,
-      sameSite: 'strict',
-      path: '/',
-      maxAge: 365 * 24 * 60 * 60
-    });
+    Astro.cookies.set(MEMBER_SESSION_COOKIE, result.sessionToken, memberSessionCookieOptions());
 
     return Astro.redirect('/members');
   } else {
