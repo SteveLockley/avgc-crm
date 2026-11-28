@@ -1,0 +1,61 @@
+---
+// Landing page for the emailed sign-in link: signs the member in and sends
+// them on to the page they wanted. Public (under /members/verify/).
+import PublicLayout from '../../../../layouts/PublicLayout.astro';
+import {
+  signInWithLoginLink,
+  safeNextPath,
+  MEMBER_SESSION_COOKIE,
+  memberSessionCookieOptions,
+} from '../../../../lib/member-auth';
+
+const { token } = Astro.params;
+const db = Astro.locals.runtime?.env?.DB;
+const nextPath = safeNextPath(Astro.url.searchParams.get('next'));
+
+let error = 'This sign-in link is not valid. Please ask for a new one.';
+
+if (token && db) {
+  const result = await signInWithLoginLink(token, db);
+  if (result.success && result.sessionToken) {
+    Astro.cookies.set(MEMBER_SESSION_COOKIE, result.sessionToken, memberSessionCookieOptions());
+    return Astro.redirect(nextPath);
+  }
+  error = result.error || error;
+} else if (!db) {
+  error = 'The Members\' area is temporarily unavailable. Please try again later.';
+}
+
+const loginHref = nextPath !== '/members' ? `/members/login?next=${encodeURIComponent(nextPath)}` : '/members/login';
+---
+
+<PublicLayout
+  title="Sign In"
+  description="Sign in to the Alnmouth Village Golf Club members area"
+  heroTitle="Members Area"
+  heroSubtitle="Sign in"
+>
+  <div class="content">
+    <section class="section">
+      <div class="signin-card">
+        <h2>We could not sign you in</h2>
+        <p>{error}</p>
+        <a href={loginHref} class="btn btn-primary">Email me a new sign-in link</a>
+      </div>
+    </section>
+  </div>
+
+  <style>
+    .signin-card {
+      max-width: 500px;
+      margin: 0 auto;
+      background: var(--white);
+      border-radius: 16px;
+      padding: 3rem 2rem;
+      border: 1px solid var(--border);
+      text-align: center;
+    }
+    .signin-card h2 { margin: 0 0 1rem; font-size: 1.5rem; }
+    .signin-card p { margin: 0 0 1.5rem; color: var(--text-light); }
+  </style>
+</PublicLayout>

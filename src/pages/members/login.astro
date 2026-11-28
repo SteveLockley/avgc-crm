@@ -4,7 +4,7 @@ import PublicLayout from '../../layouts/PublicLayout.astro';
 // Where to land after signing in. Internal paths only, so this cannot be used
 // as an open redirect.
 const nextParam = Astro.url.searchParams.get('next') || '';
-const nextPath = /^\/[A-Za-z0-9/_-]*$/.test(nextParam) ? nextParam : '/members';
+const nextPath = /^\/(?!\/)[A-Za-z0-9/_-]*$/.test(nextParam) ? nextParam : '/members';
 
 // Admins authenticated via Cloudflare Access bypass member login
 if (Astro.locals.user) {
@@ -27,6 +27,9 @@ if (sessionToken) {
 
 // Check for query params (e.g. after password reset)
 const resetSuccess = Astro.url.searchParams.get('reset') === 'success';
+
+const LINK_SUBTITLE = 'Enter the email address the club holds for you and we will email you a link to sign in. No password needed.';
+const PASSWORD_SUBTITLE = 'Enter your email and password to access the members area.';
 ---
 
 <PublicLayout
@@ -45,7 +48,7 @@ const resetSuccess = Astro.url.searchParams.get('reset') === 'success';
               <circle cx="12" cy="7" r="4"/>
             </svg>
             <h2 id="form-title">Member Sign In</h2>
-            <p id="form-subtitle">Enter your email and password to access the members area.</p>
+            <p id="form-subtitle">{resetSuccess ? PASSWORD_SUBTITLE : LINK_SUBTITLE}</p>
           </div>
 
           <!-- Alert area -->
@@ -68,8 +71,32 @@ const resetSuccess = Astro.url.searchParams.get('reset') === 'success';
             </div>
           )}
 
-          <!-- Login Form -->
-          <form id="login-form" class="login-form">
+          <!-- Sign-in link form (default) -->
+          <form id="link-form" class="login-form" style={resetSuccess ? 'display: none;' : ''}>
+            <div class="form-group">
+              <label for="link-email">Email Address</label>
+              <input
+                type="email"
+                id="link-email"
+                placeholder="your.email@example.com"
+                required
+                autocomplete="email"
+              />
+            </div>
+            <button type="submit" class="btn btn-primary btn-block" id="link-btn">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="icon-default">
+                <path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/>
+                <polyline points="22,6 12,13 2,6"/>
+              </svg>
+              <span class="btn-text">Email me a sign-in link</span>
+            </button>
+            <div class="form-links">
+              <a href="#" id="show-password">Sign in with a password instead</a>
+            </div>
+          </form>
+
+          <!-- Password Form -->
+          <form id="login-form" class="login-form" style={resetSuccess ? '' : 'display: none;'}>
             <div class="form-group">
               <label for="login-email">Email Address</label>
               <input
@@ -99,8 +126,11 @@ const resetSuccess = Astro.url.searchParams.get('reset') === 'success';
               <span class="btn-text">Sign In</span>
             </button>
             <div class="form-links">
-              <a href="#" id="show-register">First time? Create account</a>
+              <a href="#" id="show-register">Create a password</a>
               <a href="#" id="show-forgot">Forgot password?</a>
+            </div>
+            <div class="form-links">
+              <a href="#" id="show-link">Email me a sign-in link instead</a>
             </div>
           </form>
 
@@ -149,7 +179,7 @@ const resetSuccess = Astro.url.searchParams.get('reset') === 'success';
               <span class="btn-text">Create Account</span>
             </button>
             <div class="form-links">
-              <a href="#" id="show-login-from-register">Already have an account? Sign in</a>
+              <a href="#" id="show-login-from-register">Back to sign in</a>
             </div>
           </form>
 
@@ -222,8 +252,10 @@ const resetSuccess = Astro.url.searchParams.get('reset') === 'success';
   <script is:inline>
     // Where to land after a successful sign-in. Internal paths only.
     const nextRaw = new URLSearchParams(window.location.search).get('next') || '';
-    const LOGIN_NEXT = /^\/[A-Za-z0-9/_-]*$/.test(nextRaw) ? nextRaw : '/members';
+    const LOGIN_NEXT = /^\/(?!\/)[A-Za-z0-9/_-]*$/.test(nextRaw) ? nextRaw : '/members';
 
+    const LINK_SUBTITLE = 'Enter the email address the club holds for you and we will email you a link to sign in. No password needed.';
+    const linkForm = document.getElementById('link-form');
     const loginForm = document.getElementById('login-form');
     const registerForm = document.getElementById('register-form');
     const forgotForm = document.getElementById('forgot-form');
@@ -249,6 +281,7 @@ const resetSuccess = Astro.url.searchParams.get('reset') === 'success';
     }
 
     function showForm(form, title, subtitle) {
+      linkForm.style.display = 'none';
       loginForm.style.display = 'none';
       registerForm.style.display = 'none';
       forgotForm.style.display = 'none';
@@ -258,10 +291,62 @@ const resetSuccess = Astro.url.searchParams.get('reset') === 'success';
       hideAlert();
     }
 
+    // Already signed in? The browser holds the session cookie back when this
+    // page is reached from a link in an email; a request from the page itself
+    // carries it, so check and carry on to where the member was going.
+    fetch('/api/member-auth', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'session' })
+    }).then(function(res) { return res.json(); }).then(function(data) {
+      if (data && data.signedIn) window.location.replace(LOGIN_NEXT);
+    }).catch(function() {});
+
+    // Email a sign-in link
+    linkForm.addEventListener('submit', async function(e) {
+      e.preventDefault();
+      const btn = document.getElementById('link-btn');
+      const btnText = btn.querySelector('.btn-text');
+      const email = document.getElementById('link-email').value.trim();
+      btn.disabled = true;
+      btnText.textContent = 'Sending...';
+      hideAlert();
+
+      try {
+        const res = await fetch('/api/member-auth', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'request-link', email: email, next: LOGIN_NEXT })
+        });
+        const data = await res.json();
+        if (data.success) {
+          showAlert('We have emailed a sign-in link to ' + email + '. It works for 30 minutes. If it does not arrive in a minute or two, check your junk folder.', 'success');
+          btnText.textContent = 'Send the link again';
+        } else {
+          showAlert(data.error || 'We could not send the link.', 'error');
+          btnText.textContent = 'Email me a sign-in link';
+        }
+      } catch (err) {
+        showAlert('Something went wrong. Please try again.', 'error');
+        btnText.textContent = 'Email me a sign-in link';
+      }
+      btn.disabled = false;
+    });
+
+    document.getElementById('show-password').addEventListener('click', function(e) {
+      e.preventDefault();
+      showForm(loginForm, 'Member Sign In', 'Enter your email and password to access the members area.');
+    });
+
+    document.getElementById('show-link').addEventListener('click', function(e) {
+      e.preventDefault();
+      showForm(linkForm, 'Member Sign In', LINK_SUBTITLE);
+    });
+
     // Toggle links
     document.getElementById('show-register').addEventListener('click', function(e) {
       e.preventDefault();
-      showForm(registerForm, 'Create Account', 'Register using the email address on your club membership.');
+      showForm(registerForm, 'Create a Password', 'Optional: set a password if you would rather not use an emailed link each time. Use the email address on your club membership.');
     });
 
     document.getElementById('show-forgot').addEventListener('click', function(e) {
@@ -271,7 +356,7 @@ const resetSuccess = Astro.url.searchParams.get('reset') === 'success';
 
     document.getElementById('show-login-from-register').addEventListener('click', function(e) {
       e.preventDefault();
-      showForm(loginForm, 'Member Sign In', 'Enter your email and password to access the members area.');
+      showForm(linkForm, 'Member Sign In', LINK_SUBTITLE);
     });
 
     document.getElementById('show-login-from-forgot').addEventListener('click', function(e) {

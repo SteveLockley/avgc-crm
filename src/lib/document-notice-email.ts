@@ -62,7 +62,7 @@ export function generateDocumentNoticeEmail(doc: NoticeDocument): string {
 <p>Dear Member,</p>
 <p>${intro}</p>
 <p><a href="${link}">${linkText}</a></p>
-<p>This is for members only, so you will be asked to sign in to the Members' area of the website. If you have not signed in before, choose "First time? Create account" on the sign-in page and use the email address the club holds for you.</p>
+<p>This is for members only, so you will be asked to sign in to the Members' area of the website. Enter your email address on the sign-in page and we will email you a link that signs you in; no password is needed.</p>
 <p>All committee and AGM minutes are kept in the Members' area of the website under Documents &gt; Meeting Minutes: <a href="${MINUTES_PAGE_URL}">${MINUTES_PAGE_URL}</a></p>
 <p>Kind regards,<br>Alnmouth Village Golf Club Committee</p>
 </body></html>`;
