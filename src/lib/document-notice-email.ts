@@ -1,10 +1,15 @@
 // Email telling members a document (usually minutes) has been published.
 // Kept plain with a single link: BT and similar providers mark button-heavy
-// bulk mail as spam.
+// bulk mail as spam. The link goes to the members-only route on the website,
+// so the document opens only for a signed-in member.
 
-const MINUTES_PAGE_URL = 'https://www.alnmouthvillage.golf/members/documents/minutes';
+import { memberDocumentPath } from './member-document';
+
+const SITE_URL = 'https://www.alnmouthvillage.golf';
+const MINUTES_PAGE_URL = `${SITE_URL}/members/documents/minutes`;
 
 export interface NoticeDocument {
+  id: number;
   title: string;
   category: string;
   document_url: string;
@@ -41,7 +46,7 @@ export function generateDocumentNoticeSubject(doc: NoticeDocument): string {
 }
 
 export function generateDocumentNoticeEmail(doc: NoticeDocument): string {
-  const link = escapeHtml(doc.document_url);
+  const link = escapeHtml(SITE_URL + memberDocumentPath(doc.id));
   const intro = doc.category === 'Committee'
     ? `The minutes of the committee meeting held on ${formatLongDate(doc.document_date)} are now available.`
     : doc.category === 'AGM'
@@ -57,6 +62,7 @@ export function generateDocumentNoticeEmail(doc: NoticeDocument): string {
 <p>Dear Member,</p>
 <p>${intro}</p>
 <p><a href="${link}">${linkText}</a></p>
+<p>This is for members only, so you will be asked to sign in to the Members' area of the website. If you have not signed in before, choose "First time? Create account" on the sign-in page and use the email address the club holds for you.</p>
 <p>All committee and AGM minutes are kept in the Members' area of the website under Documents &gt; Meeting Minutes: <a href="${MINUTES_PAGE_URL}">${MINUTES_PAGE_URL}</a></p>
 <p>Kind regards,<br>Alnmouth Village Golf Club Committee</p>
 </body></html>`;

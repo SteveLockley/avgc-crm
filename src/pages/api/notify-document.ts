@@ -60,7 +60,7 @@ export const POST: APIRoute = async ({ request, locals }) => {
 
   const doc = await env.DB.prepare(
     `SELECT id, title, category, document_url, document_date, published FROM member_documents WHERE id = ?`
-  ).bind(Number(body.documentId)).first() as (NoticeDocument & { id: number; published: number }) | null;
+  ).bind(Number(body.documentId)).first() as (NoticeDocument & { published: number }) | null;
   if (!doc) return json({ error: 'Document not found' }, 404);
   if (!doc.published) return json({ error: 'Publish the document before emailing members about it' }, 400);
 

@@ -1,5 +1,6 @@
 ---
 import MemberLayout from '../../layouts/MemberLayout.astro';
+import { memberDocumentPath } from '../../lib/member-document';
 
 const db = Astro.locals.runtime?.env?.DB;
 
@@ -111,7 +112,7 @@ const icons: Record<string, string> = {
             <>
               <div class="document-list">
                 {category.documents.map((doc: any) => (
-                  <a href={doc.document_url} target="_blank" rel="noopener noreferrer" class="document-item document-link">
+                  <a href={memberDocumentPath(doc.id)} target="_blank" rel="noopener noreferrer" class="document-item document-link">
                     <div class="document-icon">
                       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                         <Fragment set:html={icons['file-text']} />
