@@ -241,7 +241,10 @@ export const onRequest = defineMiddleware(async (context, next) => {
 
     const status = await loadMemberSession(context);
     if (status === 'none' || status === 'invalid') {
-      return context.redirect('/members/login');
+      // Come back to the page asked for (e.g. minutes linked from an email) after signing in
+      return context.redirect(
+        pathname.startsWith('/members/') ? '/members/login?next=' + encodeURIComponent(pathname) : '/members/login'
+      );
     }
 
     // Database error - allow access but no member data (unchanged behaviour)

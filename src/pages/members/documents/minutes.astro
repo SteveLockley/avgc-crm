@@ -1,5 +1,6 @@
 ---
 import MemberLayout from '../../../layouts/MemberLayout.astro';
+import { memberDocumentPath } from '../../../lib/member-document';
 
 const db = Astro.locals.runtime?.env?.DB;
 const url = new URL(Astro.request.url);
@@ -96,7 +97,7 @@ const categoryLabels: Record<string, string> = {
               <h2 class="year-heading">{year}</h2>
               <div class="document-list">
                 {yearDocs.map((doc: any) => (
-                  <a href={doc.document_url} target="_blank" rel="noopener noreferrer" class="document-item">
+                  <a href={memberDocumentPath(doc.id)} target="_blank" rel="noopener noreferrer" class="document-item">
                     <div class="document-icon">
                       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                         <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>

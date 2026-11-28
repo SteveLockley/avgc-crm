@@ -1,5 +1,6 @@
 ---
 import CommitteeLayout from '../../layouts/CommitteeLayout.astro';
+import { memberDocumentPath } from '../../lib/member-document';
 
 // The committee sees every member document, including any held back from the
 // membership (published = 0), which the members-area page filters out.
@@ -56,7 +57,7 @@ function formatDate(dateStr: string): string {
       <ul class="doc-list">
         {documents.filter(d => d.category === cat).map(doc => (
           <li>
-            <a href={doc.document_url} target="_blank" rel="noopener">
+            <a href={memberDocumentPath(doc.id)} target="_blank" rel="noopener">
               <span class="doc-title">
                 {doc.title}
                 {doc.published === 0 && <span class="badge">Not published to members</span>}
