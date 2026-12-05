@@ -1,0 +1,7 @@
+{
+  "name": "avgc-nightly-backup-cron",
+  "private": true,
+  "scripts": {
+    "deploy": "wrangler deploy"
+  }
+}

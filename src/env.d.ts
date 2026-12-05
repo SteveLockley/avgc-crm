@@ -17,6 +17,8 @@ interface Env {
   SAGE_CLIENT_ID?: string;
   SAGE_CLIENT_SECRET?: string;
   SAGE_REDIRECT_URI?: string;
+  // Bearer secret for the nightly database backup (cron/nightly-backup)
+  BACKUP_SECRET?: string;
 }
 
 type Runtime = import('@astrojs/cloudflare').Runtime<Env>;
