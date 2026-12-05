@@ -67,3 +67,47 @@ export function hoursLabel(hours: number): string {
   const minutes = Math.max(0, Math.round(hours * 60));
   return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, '0')}m`;
 }
+
+// ---- Months (YYYY-MM) ----
+
+export const isMonth = (value: unknown): value is string =>
+  typeof value === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(value);
+
+export function monthBounds(month: string): { from: string; to: string } {
+  const [year, m] = month.split('-').map(Number);
+  const last = new Date(Date.UTC(year, m, 0)).getUTCDate();
+  return { from: `${month}-01`, to: `${month}-${String(last).padStart(2, '0')}` };
+}
+
+export function shiftMonth(month: string, by: number): string {
+  const [year, m] = month.split('-').map(Number);
+  return new Date(Date.UTC(year, m - 1 + by, 1)).toISOString().slice(0, 7);
+}
+
+/** "Nov 26" */
+export function monthLabel(month: string, style: 'short' | 'long' = 'short'): string {
+  const date = new Date(`${month}-01T12:00:00Z`);
+  return style === 'long'
+    ? date.toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' })
+    : `${date.toLocaleDateString('en-GB', { month: 'short', timeZone: 'UTC' })} ${month.slice(2, 4)}`;
+}
+
+/** "Monday 19 October 2026" */
+export function longDate(date: string): string {
+  // Some runtimes put a comma after the weekday and some do not
+  return new Date(`${date}T12:00:00Z`).toLocaleDateString('en-GB', { timeZone: 'UTC', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }).replace(/,/g, '');
+}
+
+/**
+ * The last day of the hours paid in a month. Staff are paid before the month
+ * ends, for the hours up to the end of its third working week: weeks run
+ * Monday to Sunday, and a week is the month's first if any of its Monday to
+ * Friday falls in the month. Hours after that day go on the next month's pay.
+ */
+export function payCutoff(month: string): string {
+  const first = `${month}-01`;
+  const monday = weekStart(first);
+  // The 1st on a Saturday or Sunday: that week has no working day in the month
+  const firstWeek = addDays(monday, 5) <= first ? addDays(monday, 7) : monday;
+  return addDays(firstWeek, 20);
+}

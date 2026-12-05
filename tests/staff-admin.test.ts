@@ -4,9 +4,10 @@ import Database from 'better-sqlite3';
 import { fakeD1 } from './helpers/fake-d1';
 import { staffDatabase } from './helpers/staff-db';
 import {
-  StaffAdminError, addClocking, closePeriod, copyWeek, currentlyIn, editClocking, listPeriods, listStaff, payrollSheet,
-  ratesOn, resetDevices, saveSite, saveStaff, saveWeekRota, setRate, sheetCsv, timesheet, weekRota,
+  StaffAdminError, addClocking, closePeriod, copyWeek, currentPayMonth, currentlyIn, editClocking, holidayPay, listPeriods, listStaff, payMonth,
+  payrollSheet, ratesOn, resetDevices, saveHolidayPay, saveSite, saveStaff, saveWeekRota, setRate, sheetCsv, sheetHtml, timesheet, weekRota,
 } from '../src/lib/staff/admin';
+import { payCutoff } from '../src/lib/staff/time';
 import { adminHasCapability, CAPABILITIES } from '../src/lib/permissions';
 
 let raw: Database.Database;
@@ -188,56 +189,146 @@ describe('hours worked', () => {
     expect(added).toEqual({ clock_in_at: '2026-12-05T22:00:00.000Z', clock_out_at: '2026-12-06T00:30:00.000Z', out_method: 'manager' });
   });
 
-  it('builds the payroll sheet: payroll staff only, with pay only for those allowed to see it', async () => {
+  it('builds the wages information sheet: everyone on the payroll, with pay only for those allowed to see it', async () => {
     await setRate(db, jess, { effective_from: '2026-04-01', pay_basis: 'hourly', hourly_rate: '12.21' }, BY);
     await addClocking(db, { staffId: cleaner, date: '2026-12-01', in: '06:00', out: '08:00' }, BY);
+    const idle = await saveStaff(db, { first_name: 'Zed', surname: 'Zero', department: 'Bar' });
+    await saveStaff(db, { first_name: 'Gone', surname: 'Away', department: 'Bar', active: '0' });
+    await setRate(db, idle, { effective_from: '2026-04-01', pay_basis: 'hourly', hourly_rate: '10' }, BY);
 
-    const plain = await payrollSheet(db, '2026-11-30', '2026-12-06', { withPay: false });
-    expect(plain.lines.map(l => l.name)).toEqual(['Jess Jones', 'Sam Smith']);      // the self-employed cleaner is not on it
-    expect(plain.lines[0]).toMatchObject({ payrollRef: 'E014', department: 'Bar', hours: 11.9, holidayDays: 1, rate: null, notes: '1 entry flagged' });
+    // Someone who worked no hours is still on it; the self-employed cleaner and a leaver are not
+    const plain = await payrollSheet(db, '2026-11-30', '2026-12-06', { withPay: false, month: '2026-12' });
+    expect(plain.lines.map(l => l.name)).toEqual(['Jess Jones', 'Zed Zero', 'Sam Smith']);
+    expect(plain.lines[0]).toMatchObject({ department: 'Bar', hours: 11.9, holidayDays: 1, flagged: 1, rate: null, basis: null, holidayPence: 0 });
+    expect(plain.lines[1]).toMatchObject({ hours: 0 });
     expect(plain.problems).toEqual(['Sam Smith has 1 clocking with no finish time.']);
     expect(plain.totalHours).toBe(11.9);
+    const plainCsv = sheetCsv(plain);
+    expect(plainCsv.split('\r\n').slice(0, 3)).toEqual([
+      'Alnmouth Village Golf Club,Wages information for December 2026',
+      'Hours worked from Monday 30 November 2026 to Sunday 6 December 2026',
+      'Name,Department,Hours worked',
+    ]);
+    expect(plainCsv).toContain('Jess Jones,Bar,11.9\r\n');
+    expect(plainCsv).not.toContain('12.21');
 
-    const csv = sheetCsv(plain, { withPay: false });
-    expect(csv.split('\r\n')[1]).toBe('Payroll ref,Name,Department,Hours worked,Holiday days,Notes');
-    expect(csv).toContain('E014,Jess Jones,Bar,11.90,1,1 entry flagged\r\n');
-    expect(csv).not.toContain('12.21');
+    // With pay: the rate, the month's holiday pay, and the salaried after the hourly
+    await saveHolidayPay(db, '2026-12', [{ staffId: jess, amount: '120' }, { staffId: idle, amount: '60.50' }], BY);
+    const missing = await payrollSheet(db, '2026-11-30', '2026-12-06', { withPay: true, month: '2026-12' });
+    expect(missing.problems).toContain('Sam Smith has no pay rate. Set one on the People page.');
+    await setRate(db, sam, { effective_from: '2026-04-01', pay_basis: 'salaried', annual_salary: '30000' }, BY);
+    const withPay = await payrollSheet(db, '2026-11-30', '2026-12-06', { withPay: true, month: '2026-12' });
+    expect(withPay.lines.map(l => [l.name, l.basis, l.rate, l.holidayPence])).toEqual([
+      ['Jess Jones', 'hourly', 12.21, 12000], ['Zed Zero', 'hourly', 10, 6050], ['Sam Smith', 'salaried', 30000, 0],
+    ]);
+    const csv = sheetCsv(withPay);
+    expect(csv.split('\r\n')[2]).toBe('Name,Pay per hour,Hours worked,Holiday Pay');
+    expect(csv).toContain('Jess Jones,12.21,11.9,Plus £120 of Holiday Pay\r\n');
+    expect(csv).toContain('Zed Zero,10.00,0,Plus £60.50 of Holiday Pay\r\n');
+    expect(csv).toContain('Sam Smith,"£30,000 per annum",Salary,\r\n');
 
-    const withPay = await payrollSheet(db, '2026-11-30', '2026-12-06', { withPay: true });
-    expect(withPay.lines[0]).toMatchObject({ rate: 12.21, basis: 'hourly' });
-    expect(sheetCsv(withPay, { withPay: true })).toContain('E014,Jess Jones,Bar,11.90,1,hourly,12.21,1 entry flagged');
+    const html = sheetHtml(withPay);
+    expect(html).toContain('<span>Alnmouth Village Golf Club</span><span>Wages information for December 2026</span>');
+    expect(html).toContain('<tr><th scope="row">Jess Jones</th><td class="num">12.21</td><td class="num">11.9</td><td>Plus £120 of Holiday Pay</td></tr>');
+    expect(html).toContain('<td class="num">Per annum</td>');
+    expect(html).toContain('<tr><th scope="row">Sam Smith</th><td class="num">£30,000</td><td>Salary</td><td></td></tr>');
     await expect(payrollSheet(db, '2026-12-06', '2026-11-30', { withPay: false })).rejects.toThrow('first and last day');
   });
 
-  it('will not let a name that looks like a formula run in a spreadsheet', async () => {
-    await saveStaff(db, { first_name: '=HYPERLINK("http://x")', surname: 'Y', department: 'Bar' });
-    const id = (raw.prepare(`SELECT id FROM staff WHERE surname = 'Y'`).get() as any).id;
-    clock(id, '2026-11-30T10:00:00.000Z', '2026-11-30T11:00:00.000Z');
-    const sheet = await payrollSheet(db, '2026-11-30', '2026-12-06', { withPay: false });
-    expect(sheetCsv(sheet, { withPay: false })).toContain(`"'=HYPERLINK(""http://x"") Y"`);
+  it('splits a person\'s hours when their rate changes part way through the period', async () => {
+    await setRate(db, jess, { effective_from: '2026-04-01', pay_basis: 'hourly', hourly_rate: '12.21' }, BY);
+    await setRate(db, jess, { effective_from: '2026-12-02', pay_basis: 'hourly', hourly_rate: '12.71' }, BY);
+    await saveHolidayPay(db, '2026-12', [{ staffId: jess, amount: '50' }], BY);
+    const sheet = await payrollSheet(db, '2026-11-30', '2026-12-06', { withPay: true, month: '2026-12' });
+    expect(sheet.lines.filter(l => l.staffId === jess).map(l => [l.span, l.rate, l.hours, l.holidayPence, l.holidayDays])).toEqual([
+      ['to 1 Dec', 12.21, 6.4, 0, 0], ['from 2 Dec', 12.71, 5.5, 5000, 1],
+    ]);
+    expect(sheetCsv(sheet)).toContain('Jess Jones (to 1 Dec),12.21,6.4,\r\nJess Jones (from 2 Dec),12.71,5.5,Plus £50 of Holiday Pay\r\n');
   });
 
-  it('closes a pay period once, then holds its hours fixed', async () => {
+  it('will not let a name that looks like a formula run in a spreadsheet, or as markup on the printed sheet', async () => {
+    await saveStaff(db, { first_name: '=HYPERLINK("http://x")', surname: '<b>Y</b>', department: 'Bar' });
+    const id = (raw.prepare(`SELECT id FROM staff WHERE surname = '<b>Y</b>'`).get() as any).id;
+    clock(id, '2026-11-30T10:00:00.000Z', '2026-11-30T11:00:00.000Z');
+    const sheet = await payrollSheet(db, '2026-11-30', '2026-12-06', { withPay: false });
+    expect(sheetCsv(sheet)).toContain(`"'=HYPERLINK(""http://x"") <b>Y</b>"`);
+    expect(sheetHtml(sheet)).toContain('=HYPERLINK(&quot;http://x&quot;) &lt;b&gt;Y&lt;/b&gt;');
+    expect(sheetHtml(sheet)).not.toContain('<b>Y</b>');
+  });
+
+  it('keeps holiday pay as an amount per person per month, for payroll staff only', async () => {
+    await saveHolidayPay(db, '2026-12', [{ staffId: jess, amount: '£1,000' }, { staffId: sam, amount: '' }], BY);
+    expect([...(await holidayPay(db, '2026-12'))]).toEqual([[jess, 100000]]);
+    expect((await holidayPay(db, '2026-11')).size).toBe(0);
+    await saveHolidayPay(db, '2026-12', [{ staffId: jess, amount: '250' }], BY);     // replaced, not added to
+    expect([...(await holidayPay(db, '2026-12'))]).toEqual([[jess, 25000]]);
+    await saveHolidayPay(db, '2026-12', [{ staffId: jess, amount: '0' }], BY);
+    expect((await holidayPay(db, '2026-12')).size).toBe(0);
+    await expect(saveHolidayPay(db, '2026-12', [{ staffId: jess, amount: 'lots' }], BY)).rejects.toThrow('Jess\'s holiday pay must be a number');
+    await expect(saveHolidayPay(db, '2026-12', [{ staffId: cleaner, amount: '50' }], BY)).rejects.toThrow('on the payroll');
+  });
+
+  it('closes a pay month once, then holds its hours and holiday pay fixed', async () => {
     const now = new Date('2026-12-10T10:00:00Z');
-    await expect(closePeriod(db, '2026-11-30', '2026-12-06', BY, now)).rejects.toThrow('Sam Smith has 1 clocking with no finish time');
+    const close = (month: string, from: string, to: string, by = BY) => closePeriod(db, month, from, to, by, now);
+    await setRate(db, jess, { effective_from: '2026-04-01', pay_basis: 'hourly', hourly_rate: '12.21' }, BY);
+    await expect(close('2026-12', '2026-11-30', '2026-12-06')).rejects.toThrow('Sam Smith has 1 clocking with no finish time');
     const open = raw.prepare(`SELECT id FROM staff_clockings WHERE clock_out_at IS NULL`).get() as any;
     await editClocking(db, open.id, { in: '08:00', out: '16:30' }, BY);
+    await expect(close('2026-12', '2026-11-30', '2026-12-06')).rejects.toThrow('Sam Smith has no pay rate');
+    await setRate(db, sam, { effective_from: '2026-04-01', pay_basis: 'hourly', hourly_rate: '14' }, BY);
+    await saveHolidayPay(db, '2026-12', [{ staffId: jess, amount: '120' }], BY);
 
-    await expect(closePeriod(db, '2026-11-30', '2026-12-10', BY, now)).rejects.toThrow('once its last day is over');
-    const period = await closePeriod(db, '2026-11-30', '2026-12-06', 'treasurer@example.org', now);
-    expect(period).toMatchObject({ from_date: '2026-11-30', to_date: '2026-12-06', sent_by: 'treasurer@example.org', total_hours: 20.4 });
-    expect((raw.prepare(`SELECT sheet FROM staff_pay_periods`).get() as any).sheet).toContain('Sam Smith,Kitchen,8.50');
+    await expect(close('2026-12', '2026-11-30', '2026-12-10')).rejects.toThrow('once its last day is over');
+    const period = await close('2026-12', '2026-11-30', '2026-12-06', 'treasurer@example.org');
+    expect(period).toMatchObject({ pay_month: '2026-12', from_date: '2026-11-30', to_date: '2026-12-06', sent_by: 'treasurer@example.org', total_hours: 20.4 });
+    // What was sent is kept, as sent
+    const kept = (raw.prepare(`SELECT sheet FROM staff_pay_periods`).get() as any).sheet;
+    expect(kept).toContain('Sam Smith,14.00,8.5,');
+    expect(kept).toContain('Jess Jones,12.21,11.9,Plus £120 of Holiday Pay');
     expect(await listPeriods(db)).toHaveLength(1);
 
-    // Not twice, and not an overlapping period either
-    await expect(closePeriod(db, '2026-11-30', '2026-12-06', BY, now)).rejects.toThrow('cannot be sent twice');
-    await expect(closePeriod(db, '2026-12-05', '2026-12-09', BY, now)).rejects.toThrow('cannot be sent twice');
+    // Not the same month twice, whatever the dates, and not an overlapping period under another month
+    await expect(close('2026-12', '2026-11-30', '2026-12-06')).rejects.toThrow('December 2026 has already gone to payroll. A month cannot be sent twice.');
+    await expect(close('2026-12', '2026-12-07', '2026-12-08')).rejects.toThrow('A month cannot be sent twice');
+    await expect(close('2027-01', '2026-12-05', '2026-12-09')).rejects.toThrow('A period cannot be sent twice');
     // Its hours can no longer be changed or added to
     await expect(editClocking(db, open.id, { in: '08:00', out: '18:00' }, BY)).rejects.toThrow('gone to payroll');
     await expect(addClocking(db, { staffId: jess, date: '2026-12-01', in: '10:00', out: '12:00' }, BY)).rejects.toThrow('gone to payroll');
-    // nor can a clocking be moved into it from outside
+    // nor can a clocking be moved into it from outside, nor its holiday pay changed
     const later = clock(jess, '2026-12-08T10:00:00.000Z', '2026-12-08T12:00:00.000Z');
     await expect(editClocking(db, later, { date: '2026-12-01', in: '10:00', out: '12:00' }, BY)).rejects.toThrow('gone to payroll');
+    await expect(saveHolidayPay(db, '2026-12', [{ staffId: jess, amount: '500' }], BY)).rejects.toThrow('Its holiday pay can no longer be changed');
+  });
+});
+
+describe('pay months', () => {
+  it('ends a month\'s hours on the Sunday that finishes its third working week', () => {
+    expect(payCutoff('2027-02')).toBe('2027-02-21');   // the 1st is a Monday
+    expect(payCutoff('2026-12')).toBe('2026-12-20');   // a Tuesday: the week of the 1st is the first
+    expect(payCutoff('2026-10')).toBe('2026-10-18');   // a Thursday
+    expect(payCutoff('2027-01')).toBe('2027-01-17');   // a Friday still counts
+    expect(payCutoff('2026-08')).toBe('2026-08-23');   // a Saturday: the first working week starts on the 3rd
+    expect(payCutoff('2026-11')).toBe('2026-11-22');   // a Sunday: it starts on the 2nd
+  });
+
+  it('runs each month from the day after the last one ended', async () => {
+    expect(await payMonth(db, '2026-11')).toEqual({ month: '2026-11', from: '2026-10-19', to: '2026-11-22', closed: null });
+    expect(await payMonth(db, '2026-12')).toEqual({ month: '2026-12', from: '2026-11-23', to: '2026-12-20', closed: null });
+    await expect(payMonth(db, 'December')).rejects.toThrow('Choose the pay month');
+
+    // November went to payroll two days early: it keeps those dates, and December picks up from them
+    await setRate(db, jess, { effective_from: '2026-04-01', pay_basis: 'hourly', hourly_rate: '12.21' }, BY);
+    await setRate(db, sam, { effective_from: '2026-04-01', pay_basis: 'hourly', hourly_rate: '14' }, BY);
+    await closePeriod(db, '2026-11', '2026-10-19', '2026-11-20', BY, new Date('2026-11-23T09:00:00Z'));
+    expect(await payMonth(db, '2026-11')).toMatchObject({ from: '2026-10-19', to: '2026-11-20', closed: { pay_month: '2026-11' } });
+    expect(await payMonth(db, '2026-12')).toMatchObject({ from: '2026-11-21', to: '2026-12-20', closed: null });
+  });
+
+  it('knows which month is being worked now', () => {
+    expect(currentPayMonth('2026-12-05')).toBe('2026-12');
+    expect(currentPayMonth('2026-12-20')).toBe('2026-12');
+    expect(currentPayMonth('2026-12-21')).toBe('2027-01');
   });
 });
 

@@ -1,8 +1,9 @@
 // The CRM side of staff time: staff records and pay rates, the weekly rota,
-// the record of hours worked, and the hours sheet for the payroll bureau.
+// the record of hours worked, pay months, and the wages information sheet for
+// the payroll bureau.
 
 import { normaliseMobile, randomToken } from './auth';
-import { addDays, hoursBetween, isDate, isTime, ukParts, ukToUtc, weekStart } from './time';
+import { addDays, dayLabel, hoursBetween, isDate, isMonth, isTime, longDate, monthLabel, payCutoff, shiftMonth, ukParts, ukToUtc, weekStart } from './time';
 
 export const DEPARTMENTS = ['Bar', 'Kitchen', 'Greens', 'Cleaning', 'Office'] as const;
 export const EMPLOYMENT = { payroll: 'On the payroll', 'self-employed': 'Self-employed (invoices the club)' } as const;
@@ -351,22 +352,45 @@ export async function currentlyIn(db: any): Promise<{ first_name: string; surnam
   return (result.results || []) as any[];
 }
 
-// ---- Pay periods ----
+// ---- Pay months ----
 
-export interface PayPeriod { id: number; from_date: string; to_date: string; sent_at: string; sent_by: string; total_hours: number | null }
+export interface PayPeriod { id: number; pay_month: string; from_date: string; to_date: string; sent_at: string; sent_by: string; total_hours: number | null }
+const PERIOD_COLUMNS = 'id, pay_month, from_date, to_date, sent_at, sent_by, total_hours';
 
 export async function listPeriods(db: any): Promise<PayPeriod[]> {
-  const result = await db.prepare(
-    `SELECT id, from_date, to_date, sent_at, sent_by, total_hours FROM staff_pay_periods ORDER BY from_date DESC LIMIT 36`
-  ).all();
+  const result = await db.prepare(`SELECT ${PERIOD_COLUMNS} FROM staff_pay_periods ORDER BY from_date DESC LIMIT 36`).all();
   return (result.results || []) as PayPeriod[];
 }
 
 /** The pay period, if any, that already covers a date. Its hours are closed to changes. */
 export async function periodCovering(db: any, fromDate: string, toDate: string = fromDate): Promise<PayPeriod | null> {
   return await db.prepare(
-    `SELECT id, from_date, to_date, sent_at, sent_by, total_hours FROM staff_pay_periods WHERE from_date <= ? AND to_date >= ? LIMIT 1`
+    `SELECT ${PERIOD_COLUMNS} FROM staff_pay_periods WHERE from_date <= ? AND to_date >= ? LIMIT 1`
   ).bind(toDate, fromDate).first() as PayPeriod | null;
+}
+
+const periodFor = async (db: any, month: string) =>
+  await db.prepare(`SELECT ${PERIOD_COLUMNS} FROM staff_pay_periods WHERE pay_month = ?`).bind(month).first() as PayPeriod | null;
+
+export interface PayMonth { month: string; from: string; to: string; closed: PayPeriod | null }
+
+/**
+ * The days whose hours are paid in a month. A month that has gone to payroll
+ * keeps the dates it went with. Otherwise it runs from the day after the
+ * month before ended (as sent, or by the cut-off rule) to this month's cut-off.
+ */
+export async function payMonth(db: any, month: string): Promise<PayMonth> {
+  if (!isMonth(month)) throw new StaffAdminError('Choose the pay month.');
+  const closed = await periodFor(db, month);
+  if (closed) return { month, from: closed.from_date, to: closed.to_date, closed };
+  const before = await periodFor(db, shiftMonth(month, -1));
+  return { month, from: addDays(before?.to_date ?? payCutoff(shiftMonth(month, -1)), 1), to: payCutoff(month), closed: null };
+}
+
+/** The pay month being worked now: this month until its cut-off has passed, then the next. */
+export function currentPayMonth(today: string): string {
+  const month = today.slice(0, 7);
+  return today <= payCutoff(month) ? month : shiftMonth(month, 1);
 }
 
 /** A manager's correction to a clocking. Refused once the period has gone to payroll. */
@@ -413,50 +437,131 @@ export async function addClocking(db: any, input: { staffId: unknown; date: unkn
   ).bind(staffId, startsAt.toISOString(), endsAt.toISOString(), text(input.note) || 'Entered by the manager', by, now, now).run();
 }
 
-// ---- The hours sheet for the payroll bureau ----
+// ---- Holiday pay for a month ----
+
+/** Holiday pay to add to each person's pay for a month, in pence. */
+export async function holidayPay(db: any, month: string): Promise<Map<number, number>> {
+  const result = await db.prepare(`SELECT staff_id, pence FROM staff_holiday_pay WHERE pay_month = ?`).bind(month).all();
+  return new Map(((result.results || []) as { staff_id: number; pence: number }[]).map(row => [row.staff_id, row.pence]));
+}
+
+/** Set the month's holiday pay, person by person. A blank or zero removes it. Refused once the month has gone to payroll. */
+export async function saveHolidayPay(db: any, month: string, entries: { staffId: number; amount: unknown }[], by: string, now: Date = new Date()): Promise<void> {
+  if (!isMonth(month)) throw new StaffAdminError('Choose the pay month.');
+  if (await periodFor(db, month)) throw new StaffAdminError(`${monthLabel(month, 'long')} has gone to payroll. Its holiday pay can no longer be changed.`);
+  const onPayroll = new Map((await listStaff(db, { includeInactive: true })).filter(p => p.employment === 'payroll').map(p => [p.id, p]));
+  const statements = [];
+  for (const entry of entries) {
+    const person = onPayroll.get(entry.staffId);
+    if (!person) throw new StaffAdminError('Holiday pay can only be given to someone on the payroll.');
+    const pence = Math.round((amount(entry.amount, `${person.first_name}'s holiday pay`) ?? 0) * 100);
+    statements.push(pence
+      ? db.prepare(
+          `INSERT INTO staff_holiday_pay (pay_month, staff_id, pence, entered_by, entered_at) VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(pay_month, staff_id) DO UPDATE SET pence = excluded.pence, entered_by = excluded.entered_by, entered_at = excluded.entered_at`
+        ).bind(month, person.id, pence, by, now.toISOString())
+      : db.prepare(`DELETE FROM staff_holiday_pay WHERE pay_month = ? AND staff_id = ?`).bind(month, person.id));
+  }
+  if (statements.length) await db.batch(statements);
+}
+
+// ---- The wages information sheet for the payroll bureau ----
+//
+// What the bureau is sent each month: for everyone on the payroll, the rate,
+// the hours worked in the month's pay period and any holiday pay to add; for
+// salaried staff, the salary. Self-employed people are not on it.
 
 export interface SheetLine {
-  payrollRef: string;
+  staffId: number;
   name: string;
   department: string;
   hours: number;
+  /** Days marked as holiday on the rota in the period: a prompt for the holiday pay, not sent. */
   holidayDays: number;
-  /** Only filled when the reader may see pay. */
-  rate: number | null;
-  basis: string | null;
-  notes: string;
+  flagged: number;
+  /** "to 31 Mar" or "from 1 Apr" when the person's rate changed inside the period and their hours are split. */
+  span: string | null;
+  /** The rest is filled only when the reader may see pay. */
+  basis: PayRate['pay_basis'] | null;
+  rate: number | null;          // pounds an hour, or a year
+  holidayPence: number;
 }
 
-export interface Sheet { from: string; to: string; lines: SheetLine[]; totalHours: number; problems: string[] }
+export interface Sheet { month: string | null; from: string; to: string; withPay: boolean; lines: SheetLine[]; totalHours: number; problems: string[] }
 
-/** Hours and holidays per person on the payroll for a period. Self-employed people are not on it. */
-export async function payrollSheet(db: any, fromDate: string, toDate: string, options: { withPay: boolean }): Promise<Sheet> {
+const round2 = (value: number) => Math.round(value * 100) / 100;
+/** 160, 120.5, 11.75 */
+export const hoursNumber = (hours: number) => String(round2(hours));
+const wholePounds = (pence: number) =>
+  '£' + (pence / 100).toLocaleString('en-GB', pence % 100 ? { minimumFractionDigits: 2, maximumFractionDigits: 2 } : { maximumFractionDigits: 0 });
+
+/** Every rate set on or before a date, oldest first, by person. */
+async function rateHistory(db: any, upTo: string): Promise<Map<number, PayRate[]>> {
+  const result = await db.prepare(
+    `SELECT staff_id, effective_from, pay_basis, hourly_rate, annual_salary FROM staff_pay_rates WHERE effective_from <= ? ORDER BY staff_id, effective_from`
+  ).bind(upTo).all();
+  const history = new Map<number, PayRate[]>();
+  for (const rate of (result.results || []) as PayRate[]) history.set(rate.staff_id, [...(history.get(rate.staff_id) || []), rate]);
+  return history;
+}
+
+export async function payrollSheet(db: any, fromDate: string, toDate: string, options: { withPay: boolean; month?: string | null }): Promise<Sheet> {
   if (!isDate(fromDate) || !isDate(toDate) || toDate < fromDate) throw new StaffAdminError('Choose the first and last day of the pay period.');
+  const month = options.month && isMonth(options.month) ? options.month : null;
   const rows = await timesheet(db, fromDate, toDate);
-  const rates = options.withPay ? await ratesOn(db, toDate) : new Map<number, PayRate>();
+  const history = options.withPay ? await rateHistory(db, toDate) : new Map<number, PayRate[]>();
+  const holiday = options.withPay && month ? await holidayPay(db, month) : new Map<number, number>();
+  const amountOf = (rate: PayRate | undefined) => (rate ? (rate.pay_basis === 'hourly' ? rate.hourly_rate : rate.annual_salary) : null);
   const problems: string[] = [];
-  const lines: SheetLine[] = [];
+  const people: { order: [number, string, number, string]; lines: SheetLine[] }[] = [];
+
   for (const row of rows) {
-    if (row.staff.employment !== 'payroll') continue;
-    const name = `${row.staff.first_name} ${row.staff.surname}`.trim();
+    const person = row.staff;
+    if (person.employment !== 'payroll') continue;
+    const away = !person.active || (person.start_date && person.start_date > toDate) || (person.leave_date && person.leave_date < fromDate);
+    if (away && !row.entries.length) continue;
+    const name = `${person.first_name} ${person.surname}`.trim();
     const open = row.entries.filter(e => !e.clock_out_at).length;
     if (open) problems.push(`${name} has ${open} clocking${open > 1 ? 's' : ''} with no finish time.`);
-    if (!row.entries.length && !row.holidayDays) continue;
-    const rate = rates.get(row.staff.id);
-    lines.push({
-      payrollRef: row.staff.payroll_ref || '',
-      name,
-      department: row.staff.department || '',
-      hours: Math.round(row.workedHours * 100) / 100,
-      holidayDays: row.holidayDays,
-      rate: rate ? (rate.pay_basis === 'hourly' ? rate.hourly_rate : rate.annual_salary) : null,
-      basis: rate ? rate.pay_basis : null,
-      notes: row.flagged ? `${row.flagged} entr${row.flagged > 1 ? 'ies' : 'y'} flagged` : '',
-    });
+
+    const rates = history.get(person.id) || [];
+    const rateOn = (date: string) => rates.filter(rate => rate.effective_from <= date).pop();
+    const current = rateOn(toDate);
+    if (options.withPay && !current) problems.push(`${name} has no pay rate. Set one on the People page.`);
+    const base = { staffId: person.id, name, department: person.department || '', holidayDays: 0, flagged: 0, span: null, holidayPence: 0 };
+
+    // Hours go with the rate in force on the day they were worked, so a rise
+    // part way through the period gives the person a line for each rate.
+    const hoursAt = new Map<PayRate | undefined, number>();
+    if (current?.pay_basis !== 'salaried') {
+      for (const entry of row.entries) hoursAt.set(rateOn(entry.date), (hoursAt.get(rateOn(entry.date)) || 0) + entry.hours);
+    }
+    if (!hoursAt.has(current)) hoursAt.set(current, current?.pay_basis === 'salaried' ? row.workedHours : 0);
+    const used = [...hoursAt.keys()].sort((a, b) => (a?.effective_from || '').localeCompare(b?.effective_from || ''));
+    const lines: SheetLine[] = used.map((rate, i) => ({
+      ...base,
+      hours: round2(hoursAt.get(rate) || 0),
+      basis: rate?.pay_basis ?? null,
+      rate: amountOf(rate),
+      span: used.length === 1 ? null
+        : i < used.length - 1 ? `to ${dayLabel(addDays(used[i + 1]!.effective_from, -1)).replace(/^\S+ /, '')}`
+        : `from ${dayLabel(rate!.effective_from).replace(/^\S+ /, '')}`,
+    }));
+    // What belongs to the person, not to a rate, goes on their last line
+    Object.assign(lines[lines.length - 1], { holidayDays: row.holidayDays, flagged: row.flagged, holidayPence: holiday.get(person.id) || 0 });
+    people.push({ order: [current?.pay_basis === 'salaried' ? 1 : 0, base.department, -(amountOf(current) || 0), name], lines });
   }
-  lines.sort((a, b) => a.department.localeCompare(b.department) || a.name.localeCompare(b.name));
-  return { from: fromDate, to: toDate, lines, totalHours: Math.round(lines.reduce((sum, l) => sum + l.hours, 0) * 100) / 100, problems };
+
+  // Hourly staff by department with the highest rate first, then the salaried
+  people.sort((a, b) => a.order[0] - b.order[0] || a.order[1].localeCompare(b.order[1]) || a.order[2] - b.order[2] || a.order[3].localeCompare(b.order[3]));
+  const lines = people.flatMap(person => person.lines);
+  return { month, from: fromDate, to: toDate, withPay: options.withPay, lines, totalHours: round2(lines.reduce((sum, l) => sum + l.hours, 0)), problems };
 }
+
+const sheetTitle = (sheet: Sheet) => (sheet.month ? `Wages information for ${monthLabel(sheet.month, 'long')}` : 'Hours worked');
+const sheetPeriod = (sheet: Sheet) => `Hours worked from ${longDate(sheet.from)} to ${longDate(sheet.to)}`;
+const lineName = (line: SheetLine) => (line.span ? `${line.name} (${line.span})` : line.name);
+const holidayText = (line: SheetLine) => (line.holidayPence ? `Plus ${wholePounds(line.holidayPence)} of Holiday Pay` : '');
 
 const csvCell = (value: unknown) => {
   const s = String(value ?? '');
@@ -465,34 +570,102 @@ const csvCell = (value: unknown) => {
   return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 };
 
-export function sheetCsv(sheet: Sheet, options: { withPay: boolean }): string {
-  const head = ['Payroll ref', 'Name', 'Department', 'Hours worked', 'Holiday days', ...(options.withPay ? ['Pay basis', 'Rate'] : []), 'Notes'];
-  const lines = sheet.lines.map(l => [
-    l.payrollRef, l.name, l.department, l.hours.toFixed(2), l.holidayDays,
-    ...(options.withPay ? [l.basis || '', l.rate ?? ''] : []), l.notes,
-  ]);
+/** The sheet as a spreadsheet file. Pay columns only when the sheet was built with pay. */
+export function sheetCsv(sheet: Sheet): string {
+  const lines = sheet.lines.map(line => !sheet.withPay
+    ? [lineName(line), line.department, hoursNumber(line.hours)]
+    : line.basis === 'salaried'
+      ? [lineName(line), `${wholePounds(Math.round((line.rate || 0) * 100))} per annum`, 'Salary', holidayText(line)]
+      : [lineName(line), line.rate == null ? '' : line.rate.toFixed(2), hoursNumber(line.hours), holidayText(line)]);
   return [
-    [`Alnmouth Village Golf Club: hours for ${sheet.from} to ${sheet.to}`],
-    head,
+    ['Alnmouth Village Golf Club', sheetTitle(sheet)],
+    [sheetPeriod(sheet)],
+    sheet.withPay ? ['Name', 'Pay per hour', 'Hours worked', 'Holiday Pay'] : ['Name', 'Department', 'Hours worked'],
     ...lines,
-    ['', 'Total', '', sheet.totalHours.toFixed(2)],
   ].map(row => row.map(csvCell).join(',')).join('\r\n') + '\r\n';
 }
 
+const escapeHtml = (value: unknown) =>
+  String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
+
+/** The sheet as a page to print or save as a PDF, laid out as the club has always sent it. */
+export function sheetHtml(sheet: Sheet): string {
+  const body: string[] = [];
+  let group = '';
+  let salariedHead = false;
+  for (const line of sheet.lines) {
+    const salaried = line.basis === 'salaried';
+    const key = salaried ? 'salaried' : `${line.department}|${line.rate}`;
+    if (group && key !== group) body.push('<tr class="gap"><td colspan="4"></td></tr>');
+    group = key;
+    if (salaried && !salariedHead) {
+      body.push('<tr><th></th><td class="num">Per annum</td><td></td><td></td></tr>');
+      salariedHead = true;
+    }
+    body.push(salaried
+      ? `<tr><th scope="row">${escapeHtml(lineName(line))}</th><td class="num">${wholePounds(Math.round((line.rate || 0) * 100))}</td><td>Salary</td><td>${holidayText(line)}</td></tr>`
+      : `<tr><th scope="row">${escapeHtml(lineName(line))}</th><td class="num">${line.rate == null ? '' : escapeHtml(String(line.rate))}</td><td class="num">${hoursNumber(line.hours)}</td><td>${holidayText(line)}</td></tr>`);
+  }
+  const title = sheetTitle(sheet);
+  return `<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>${escapeHtml(title)}</title>
+<style>
+  body { font-family: Calibri, Carlito, "Helvetica Neue", Arial, sans-serif; font-size: 13pt; color: #000; margin: 2rem auto; max-width: 46rem; padding: 0 1rem; }
+  .hint { font-size: 10.5pt; color: #555; border: 1px solid #ccc; border-radius: 6px; padding: 0.5rem 0.75rem; }
+  h1 { font-size: 14pt; display: flex; justify-content: center; gap: 4rem; margin: 2rem 0 0.4rem; }
+  .period { text-align: center; font-size: 11pt; margin: 0 0 1.6rem; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { text-align: left; padding: 0.2rem 1.2rem 0.2rem 0; font-weight: 400; white-space: nowrap; }
+  tbody th { font-weight: 700; }
+  .num { text-align: right; padding-right: 3.5rem; }
+  tr.gap td { height: 1.3rem; padding: 0; }
+  @media print { .hint { display: none; } body { margin: 0; } }
+</style>
+</head>
+<body>
+<p class="hint">To send this to the payroll bureau, print this page or save it as a PDF (File, then Print).</p>
+<h1><span>Alnmouth Village Golf Club</span><span>${escapeHtml(title)}</span></h1>
+<p class="period">${escapeHtml(sheetPeriod(sheet))}</p>
+<table>
+<thead><tr><th></th><th class="num">Pay per hour</th><th class="num">Hours worked</th><th>Holiday Pay</th></tr></thead>
+<tbody>
+${body.join('\n')}
+</tbody>
+</table>
+</body>
+</html>
+`;
+}
+
 /**
- * Record that a period's hours have gone to payroll. From then on its clockings
- * are closed, and neither this period nor one overlapping it can be sent again.
+ * Record that a month's hours have gone to payroll. From then on its clockings
+ * and holiday pay are closed, and neither the month nor any day in its period
+ * can be sent again.
  */
-export async function closePeriod(db: any, fromDate: string, toDate: string, by: string, now: Date = new Date()): Promise<PayPeriod> {
-  const sheet = await payrollSheet(db, fromDate, toDate, { withPay: false });
+export async function closePeriod(db: any, month: string, fromDate: string, toDate: string, by: string, now: Date = new Date()): Promise<PayPeriod> {
+  if (!isMonth(month)) throw new StaffAdminError('Choose the pay month.');
+  const twice = `${monthLabel(month, 'long')} has already gone to payroll. A month cannot be sent twice.`;
+  if (await periodFor(db, month)) throw new StaffAdminError(twice);
+  const sheet = await payrollSheet(db, fromDate, toDate, { withPay: true, month });
   if (sheet.problems.length) throw new StaffAdminError(`Sort these out first: ${sheet.problems.join(' ')}`);
   const overlap = await periodCovering(db, fromDate, toDate);
   if (overlap) throw new StaffAdminError(`Hours for ${overlap.from_date} to ${overlap.to_date} have already gone to payroll. A period cannot be sent twice.`);
   if (toDate >= ukParts(now).date) throw new StaffAdminError('A pay period can only be closed once its last day is over.');
-  await db.prepare(
-    `INSERT INTO staff_pay_periods (from_date, to_date, sent_at, sent_by, total_hours, sheet) VALUES (?, ?, ?, ?, ?, ?)`
-  ).bind(fromDate, toDate, now.toISOString(), by, sheet.totalHours, sheetCsv(sheet, { withPay: false })).run();
-  return (await periodCovering(db, fromDate, toDate))!;
+  try {
+    await db.prepare(
+      `INSERT INTO staff_pay_periods (pay_month, from_date, to_date, sent_at, sent_by, total_hours, sheet) VALUES (?, ?, ?, ?, ?, ?, ?)`
+    ).bind(month, fromDate, toDate, now.toISOString(), by, sheet.totalHours, sheetCsv(sheet)).run();
+  } catch (e: any) {
+    // Two people pressing at once: the unique indexes let only one through
+    if (/UNIQUE/i.test(e?.message || '')) throw new StaffAdminError(twice);
+    throw e;
+  }
+  return (await periodFor(db, month))!;
 }
 
 // ---- Where "at the club" is ----

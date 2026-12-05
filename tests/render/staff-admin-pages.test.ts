@@ -124,7 +124,10 @@ describe('Rota', () => {
 });
 
 describe('Hours & payroll', () => {
-  const PERIOD = '/admin/staff/time?from=2026-11-23&to=2026-11-29';
+  const WEEK = '/admin/staff/time?from=2026-11-23&to=2026-11-29';
+  const MONTH = '/admin/staff/time?month=2026-12';                      // by the rule, 23 November to 20 December
+  const MONTH_DATES = MONTH + '&from=2026-11-23&to=2026-12-20';
+  const SHORT = MONTH + '&from=2026-11-23&to=2026-11-29';               // December's dates changed, so it can be closed in these tests
   beforeEach(() => {
     raw.prepare(`INSERT INTO staff_clockings (staff_id, clock_in_at, clock_out_at, in_location, out_location, out_method) VALUES
       (?, '2026-11-23T09:45:00.000Z', '2026-11-23T16:00:00.000Z', 'ok', 'ok', 'now'),
@@ -132,45 +135,87 @@ describe('Hours & payroll', () => {
       (?, '2026-11-26T08:00:00.000Z', NULL, 'ok', NULL, NULL)`).run(jess, jess, sam);
   });
 
-  it('shows hours, what needs checking, and the payroll sheet', async () => {
-    const shown = await page(Time, PERIOD, OTHER);
+  it('shows a week\'s hours and what needs checking, and offers the pay months', async () => {
+    const shown = await page(Time, WEEK, OTHER);
     expect(shown.text).toContain('Sam Smith, since Thu 26 Nov 08:00');
     expect(shown.text).toContain('Clocked in away from the club');
     expect(shown.text).toContain('Finish time entered afterwards');
     expect(shown.text).toContain('Not clocked out');
     expect(shown.text).toContain('2 clockings need a look');
-    expect(shown.text).toContain('Sam Smith has 1 clocking with no finish time.');
-    expect(shown.text).toContain('11.75');
-    expect(shown.text).toContain('for the Payroll group (manager, secretary, treasurer)');
-    expect(shown.text).not.toContain('Download sheet');
+    expect(shown.text).toContain('Wages information for the payroll bureau');
+    expect(shown.text).toMatch(/href="\/admin\/staff\/time\?month=\d{4}-\d{2}"/);
+    expect(shown.text).not.toContain('Hours worked from');
   });
 
-  it('gives the sheet as a file to the Payroll group only', async () => {
-    expect((await page(Time, PERIOD + '&download=csv', OTHER)).status).toBe(403);
-    const file = await page(Time, PERIOD + '&download=csv', MANAGER);
+  it('shows a pay month\'s sheet, with pay only for the Payroll group', async () => {
+    const forOther = await page(Time, MONTH, OTHER);
+    expect(forOther.text).toContain('Wages information for December 2026');
+    expect(forOther.text).toContain('hours worked from Monday 23 November 2026 to Sunday 20 December 2026');
+    expect(forOther.text).toContain('third working week, Sunday 20 December 2026; hours after that go on next month');
+    expect(forOther.text).toContain('Sam Smith has 1 clocking with no finish time.');
+    expect(forOther.text).toContain('11.75');
+    expect(forOther.text).not.toContain('12.21');
+    expect(forOther.text).not.toContain('name="h_');
+    expect(forOther.text).not.toContain('to print or save as a PDF');
+    expect(forOther.text).toContain('are for the Payroll group (manager, secretary, treasurer)');
+
+    const forManager = await page(Time, MONTH, MANAGER);
+    expect(forManager.text).toContain('£12.21');
+    expect(forManager.text).toContain(`name="h_${jess}"`);
+    expect(forManager.text).toContain('Sam Smith has no pay rate. Set one on the People page.');
+    expect(forManager.text).toContain('Close December 2026: sent to payroll');
+    // Dates the manager has changed are kept, and said to be changed
+    expect((await page(Time, SHORT, MANAGER)).text).toContain('By the usual rule December 2026 pay would stop on Sunday 20 December 2026; these dates have been changed.');
+  });
+
+  it('takes holiday pay from the Payroll group and puts it on the sheet for the bureau', async () => {
+    const holiday = { _action: 'holiday', [`h_${jess}`]: '120', [`h_${sam}`]: '' };
+    expect((await page(Time, MONTH, OTHER, holiday)).text).toContain('Only the Payroll group can set holiday pay');
+    expect((await page(Time, MONTH, MANAGER, { ...holiday, [`h_${jess}`]: 'plenty' })).text).toContain('holiday pay must be a number');
+    expect((await page(Time, MONTH, MANAGER, holiday)).location).toBe(MONTH_DATES + '&ok=holiday');
+    expect(raw.prepare(`SELECT pay_month, staff_id, pence, entered_by FROM staff_holiday_pay`).all())
+      .toEqual([{ pay_month: '2026-12', staff_id: jess, pence: 12000, entered_by: MANAGER }]);
+    expect((await page(Time, MONTH, MANAGER)).text).toContain('value="120.00"');
+
+    expect((await page(Time, MONTH + '&print=1', OTHER)).status).toBe(403);
+    expect((await page(Time, MONTH + '&download=csv', OTHER)).status).toBe(403);
+    const printed = await page(Time, MONTH + '&print=1', MANAGER);
+    expect(printed.type).toContain('text/html');
+    expect(printed.text).toContain('<span>Alnmouth Village Golf Club</span><span>Wages information for December 2026</span>');
+    expect(printed.text).toContain('<tr><th scope="row">Jess Jones</th><td class="num">12.21</td><td class="num">11.75</td><td>Plus £120 of Holiday Pay</td></tr>');
+    expect(printed.text).not.toContain('st-tabs');      // the sheet alone, not a CRM page
+    const file = await page(Time, MONTH + '&download=csv', MANAGER);
     expect(file.type).toContain('text/csv');
-    expect(file.text).toContain('E014,Jess Jones,Bar,11.75,0,1 entry flagged');
-    expect(file.text).not.toContain('12.21');
-    expect((await page(Time, PERIOD + '&download=csv&pay=1', MANAGER)).text).toContain('hourly,12.21');
+    expect(file.text).toContain('Jess Jones,12.21,11.75,Plus £120 of Holiday Pay');
   });
 
-  it('corrects a clocking, then closes the period once', async () => {
+  it('corrects a clocking, then closes the month once', async () => {
+    await setRate(db, sam, { effective_from: '2026-04-01', pay_basis: 'hourly', hourly_rate: 14 }, MANAGER);
     const open = raw.prepare(`SELECT id FROM staff_clockings WHERE clock_out_at IS NULL`).get() as any;
-    expect((await page(Time, PERIOD, OTHER, { _action: 'close' })).text).toContain('Only the Payroll group can close a pay period');
-    expect((await page(Time, PERIOD, MANAGER, { _action: 'close' })).text).toContain('Sam Smith has 1 clocking with no finish time');
+    expect((await page(Time, SHORT, OTHER, { _action: 'close' })).text).toContain('Only the Payroll group can close a pay month');
+    expect((await page(Time, SHORT, MANAGER, { _action: 'close' })).text).toContain('Sam Smith has 1 clocking with no finish time');
+    expect((await page(Time, WEEK, MANAGER, { _action: 'close' })).text).toContain('Choose the pay month first');
 
-    const fixed = await page(Time, PERIOD, OTHER, { _action: 'edit', id: String(open.id), date: '2026-11-26', in: '08:00', out: '16:30', note: 'Forgot' });
-    expect(fixed.location).toBe(PERIOD + '&ok=edited');
+    const fixed = await page(Time, SHORT, OTHER, { _action: 'edit', id: String(open.id), date: '2026-11-26', in: '08:00', out: '16:30', note: 'Forgot' });
+    expect(fixed.location).toBe(SHORT + '&ok=edited');
 
-    expect((await page(Time, PERIOD, MANAGER, { _action: 'close' })).location).toBe(PERIOD + '&ok=closed');
-    expect(raw.prepare(`SELECT from_date, to_date, sent_by, total_hours FROM staff_pay_periods`).all())
-      .toEqual([{ from_date: '2026-11-23', to_date: '2026-11-29', sent_by: MANAGER, total_hours: 20.25 }]);
+    expect((await page(Time, SHORT, MANAGER, { _action: 'close' })).location).toBe(MONTH + '&ok=closed');
+    expect(raw.prepare(`SELECT pay_month, from_date, to_date, sent_by, total_hours FROM staff_pay_periods`).all())
+      .toEqual([{ pay_month: '2026-12', from_date: '2026-11-23', to_date: '2026-11-29', sent_by: MANAGER, total_hours: 20.25 }]);
 
-    expect((await page(Time, PERIOD, MANAGER, { _action: 'close' })).text).toContain('A period cannot be sent twice');
-    const after = await page(Time, PERIOD, MANAGER);
+    // Closed: the month keeps the dates it went with, whatever is asked for, and nothing in it can change
+    expect((await page(Time, MONTH_DATES, MANAGER, { _action: 'close' })).text).toContain('December 2026 has already gone to payroll. A month cannot be sent twice.');
+    const after = await page(Time, MONTH_DATES, MANAGER);
+    expect(after.text).toContain('hours worked from Monday 23 November 2026 to Sunday 29 November 2026');
     expect(after.text).toContain('They can no longer be changed.');
-    expect(after.text).not.toContain('Close period: hours sent to payroll');
+    expect(after.text).not.toContain('Close December 2026');
     expect(after.text).not.toContain('<summary>Correct</summary>');
-    expect((await page(Time, PERIOD, OTHER, { _action: 'edit', id: String(open.id), date: '2026-11-26', in: '08:00', out: '18:00' })).text).toContain('gone to payroll');
+    expect(after.text).not.toContain('name="h_');
+    expect(after.text).toContain('Wages in Sage for December 2026');
+    expect(after.text).toContain('Months already sent');
+    expect((await page(Time, MONTH, MANAGER, { _action: 'holiday', [`h_${jess}`]: '50' })).text).toContain('Its holiday pay can no longer be changed');
+    expect((await page(Time, WEEK, OTHER, { _action: 'edit', id: String(open.id), date: '2026-11-26', in: '08:00', out: '18:00' })).text).toContain('gone to payroll');
+    // and January picks up where it stopped
+    expect((await page(Time, '/admin/staff/time?month=2027-01', MANAGER)).text).toContain('hours worked from Monday 30 November 2026 to Sunday 17 January 2027');
   });
 });
