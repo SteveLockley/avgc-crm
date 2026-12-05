@@ -24,6 +24,8 @@ interface Env {
   TOUCHOFFICE_PASSWORD?: string;
   // Bearer secret for scheduled callers (daily takings cron, Google hours)
   CRON_SECRET?: string;
+  // Bearer secret for the nightly database backup (cron/nightly-backup)
+  BACKUP_SECRET?: string;
 }
 
 type Runtime = import('@astrojs/cloudflare').Runtime<Env>;

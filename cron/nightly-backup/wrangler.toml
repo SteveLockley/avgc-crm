@@ -1,0 +1,16 @@
+# Scheduled trigger for the nightly database backup to SharePoint. Deploy from this folder:
+#   npx wrangler deploy
+#   printf '%s' THE_SECRET | npx wrangler secret put BACKUP_SECRET
+# The same value must be set on the Pages project:
+#   printf '%s' THE_SECRET | npx wrangler pages secret put BACKUP_SECRET --project-name alnmouth-golf-crm
+name = "avgc-nightly-backup-cron"
+main = "src/index.ts"
+compatibility_date = "2024-12-01"
+
+[triggers]
+# 02:15 UTC every night, when nobody is using the CRM.
+crons = ["15 2 * * *"]
+
+[vars]
+# The pages.dev hostname is not behind Cloudflare Access; the endpoint checks the bearer itself.
+TARGET_URL = "https://alnmouth-golf-crm.pages.dev/api/backup"
