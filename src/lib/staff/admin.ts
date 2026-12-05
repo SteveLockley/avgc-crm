@@ -1,7 +1,7 @@
 // The CRM side of staff time: staff records and pay rates, the weekly rota,
 // the record of hours worked, and the hours sheet for the payroll bureau.
 
-import { randomToken } from './auth';
+import { normaliseMobile, randomToken } from './auth';
 import { addDays, hoursBetween, isDate, isTime, ukParts, ukToUtc, weekStart } from './time';
 
 export const DEPARTMENTS = ['Bar', 'Kitchen', 'Greens', 'Cleaning', 'Office'] as const;
@@ -14,6 +14,8 @@ export interface StaffRecord {
   first_name: string;
   surname: string;
   email: string | null;
+  mobile: string | null;
+  bank_names: string | null;
   department: string | null;
   role: string | null;
   employment: keyof typeof EMPLOYMENT;
@@ -35,7 +37,7 @@ export interface PayRate {
 }
 
 const STAFF_COLUMNS =
-  'id, first_name, surname, email, department, role, employment, payroll_ref, contracted_hours, holiday_days, start_date, leave_date, notes, active';
+  'id, first_name, surname, email, mobile, bank_names, department, role, employment, payroll_ref, contracted_hours, holiday_days, start_date, leave_date, notes, active';
 
 const text = (value: unknown) => {
   const trimmed = String(value ?? '').trim();
@@ -74,27 +76,35 @@ export async function saveStaff(db: any, input: Record<string, unknown>, id?: nu
   if (department && !DEPARTMENTS.includes(department as any)) throw new StaffAdminError('Choose a department from the list.');
   const employment = text(input.employment) === 'self-employed' ? 'self-employed' : 'payroll';
 
+  const mobileText = text(input.mobile);
+  const mobile = mobileText ? normaliseMobile(mobileText) : null;
+  if (mobileText && !mobile) throw new StaffAdminError('That mobile number does not look right. Enter it as 07… or with the country code, such as +44 7….');
+
   if (email) {
     const clash = await db.prepare(`SELECT id FROM staff WHERE email = ? AND id <> ?`).bind(email, id || 0).first();
     if (clash) throw new StaffAdminError('Someone else on the staff list already has that email address.');
   }
+  if (mobile) {
+    const clash = await db.prepare(`SELECT id FROM staff WHERE mobile = ? AND id <> ?`).bind(mobile, id || 0).first();
+    if (clash) throw new StaffAdminError('Someone else on the staff list already has that mobile number.');
+  }
 
   const values = [
-    firstName, text(input.surname) || '', email, department, text(input.role), employment, text(input.payroll_ref),
+    firstName, text(input.surname) || '', email, mobile, text(input.bank_names), department, text(input.role), employment, text(input.payroll_ref),
     amount(input.contracted_hours, 'Contracted hours'), amount(input.holiday_days, 'Holiday entitlement'),
     dateOrNull(input.start_date, 'Start date'), dateOrNull(input.leave_date, 'Leaving date'), text(input.notes),
     input.active === false || input.active === '0' || input.active === 0 ? 0 : 1,
   ];
   if (id) {
     await db.prepare(
-      `UPDATE staff SET first_name = ?, surname = ?, email = ?, department = ?, role = ?, employment = ?, payroll_ref = ?,
+      `UPDATE staff SET first_name = ?, surname = ?, email = ?, mobile = ?, bank_names = ?, department = ?, role = ?, employment = ?, payroll_ref = ?,
          contracted_hours = ?, holiday_days = ?, start_date = ?, leave_date = ?, notes = ?, active = ? WHERE id = ?`
     ).bind(...values, id).run();
     return id;
   }
   const created = await db.prepare(
-    `INSERT INTO staff (first_name, surname, email, department, role, employment, payroll_ref, contracted_hours, holiday_days,
-       start_date, leave_date, notes, active, calendar_token) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO staff (first_name, surname, email, mobile, bank_names, department, role, employment, payroll_ref, contracted_hours, holiday_days,
+       start_date, leave_date, notes, active, calendar_token) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).bind(...values, randomToken(24)).run();
   return created.meta.last_row_id;
 }

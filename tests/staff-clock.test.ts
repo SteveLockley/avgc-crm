@@ -14,7 +14,10 @@ vi.mock('../src/lib/email', () => ({
 
 import { fakeD1 } from './helpers/fake-d1';
 import { staffDatabase } from './helpers/staff-db';
-import { checkDevice, decideDevice, deviceLabel, requestCode, signOutDevice, verifyCode, STAFF_DEVICE_COOKIE } from '../src/lib/staff/auth';
+import {
+  checkDevice, decideDevice, deviceLabel, issueManagerCode, normaliseMobile, requestCode, signOutDevice, verifyCode, whatsAppCodeLink,
+  STAFF_DEVICE_COOKIE,
+} from '../src/lib/staff/auth';
 import { ClockError, checkLocation, clockIn, clockOut, distanceMetres, staffState, stayingLater } from '../src/lib/staff/clock';
 import { shiftsCalendar } from '../src/lib/staff/ics';
 import { addDays, hoursLabel, ukParts, ukToUtc, weekStart } from '../src/lib/staff/time';
@@ -68,7 +71,7 @@ describe('UK time', () => {
 
 describe('sign-in and the one-phone rule', () => {
   it('emails a six-digit code and signs the first phone in', async () => {
-    expect(await requestCode(db, {}, ' Jess@Example.org ', 'phone-a')).toEqual({ success: true });
+    expect(await requestCode(db, {}, ' Jess@Example.org ', 'phone-a')).toEqual({ success: true, channel: 'email' });
     expect(sent[0].to).toBe('jess@example.org');
     expect(sent[0].html).toContain('Hi Jess,');
     expect(sent[0].html).toContain(codeFrom());
@@ -158,6 +161,64 @@ describe('sign-in and the one-phone rule', () => {
     emailWorks = true;
     expect((await requestCode(db, {}, 'jess@example.org', 'phone-a')).success).toBe(true);
     expect(sent).toHaveLength(1);
+  });
+
+  it('reads mobile numbers however they are typed', () => {
+    expect(normaliseMobile('07700 900123')).toBe('447700900123');
+    expect(normaliseMobile('+44 7700 900123')).toBe('447700900123');
+    expect(normaliseMobile('0044 7700-900123')).toBe('447700900123');
+    expect(normaliseMobile('447700900123')).toBe('447700900123');
+    expect(normaliseMobile('+353 87 123 4567')).toBe('353871234567');
+    for (const bad of ['', '12345', '01665 830231', '07700 90012', 'jess']) expect(normaliseMobile(bad)).toBeNull();
+  });
+
+  it('signs in by mobile number with a code the manager sent by WhatsApp, and sends no email', async () => {
+    raw.prepare(`INSERT INTO staff (first_name, surname, mobile, calendar_token) VALUES ('Evie', 'Young', '447700900123', ?)`).run('d'.repeat(32));
+    const evie = Number((raw.prepare(`SELECT id FROM staff WHERE first_name = 'Evie'`).get() as any).id);
+
+    // Nothing to sign in with until the manager sends a code
+    expect(await requestCode(db, {}, '07700 900123', 'phone-e')).toEqual({ success: true, channel: 'manager' });
+    expect(sent).toHaveLength(0);
+    expect((await verifyCode(db, '07700 900123', '123456', 'phone-e', null)).success).toBe(false);
+
+    const { code, staff } = await issueManagerCode(db, evie, at('2026-12-07T09:00:00Z'));
+    expect(code).toMatch(/^\d{6}$/);
+    const link = whatsAppCodeLink(staff, code);
+    expect(link.startsWith('https://wa.me/447700900123?text=')).toBe(true);
+    expect(decodeURIComponent(link)).toContain(`this code: ${code}`);
+    // The code is stored hashed, never as typed
+    expect(JSON.stringify(raw.prepare(`SELECT * FROM staff_login_codes`).all())).not.toContain(code);
+
+    // It works a day later, on whichever phone it is typed into first, and once only
+    const next = at('2026-12-08T08:00:00Z');
+    expect(await verifyCode(db, '+44 7700 900123', code, 'phone-e', 'Mozilla/5.0 (Linux; Android 15) Chrome/130', next)).toEqual({ success: true, status: 'signed-in' });
+    expect(await checkDevice(db, 'phone-e')).toMatchObject({ status: 'signed-in', staff: { first_name: 'Evie', email: null } });
+    expect((await verifyCode(db, '07700900123', code, 'phone-f', null, next)).success).toBe(false);
+  });
+
+  it('a manager\'s code expires after two days, a new one replaces the old, and a second phone still waits', async () => {
+    raw.prepare(`INSERT INTO staff (first_name, mobile, calendar_token) VALUES ('Evie', '447700900123', ?)`).run('d'.repeat(32));
+    const evie = Number((raw.prepare(`SELECT id FROM staff WHERE first_name = 'Evie'`).get() as any).id);
+    const first = await issueManagerCode(db, evie, at('2026-12-07T09:00:00Z'));
+    expect((await verifyCode(db, '07700900123', first.code, 'phone-e', null, at('2026-12-09T09:01:00Z'))).success).toBe(false);
+
+    const second = await issueManagerCode(db, evie, at('2026-12-10T09:00:00Z'));
+    const third = await issueManagerCode(db, evie, at('2026-12-10T09:05:00Z'));
+    const soon = at('2026-12-10T09:10:00Z');
+    if (second.code !== third.code) expect((await verifyCode(db, '07700900123', second.code, 'phone-e', null, soon)).success).toBe(false);
+    expect(await verifyCode(db, '07700900123', third.code, 'phone-e', null, soon)).toEqual({ success: true, status: 'signed-in' });
+
+    // A code passed on to a friend gets the friend's phone nowhere without the manager
+    const fourth = await issueManagerCode(db, evie, at('2026-12-11T09:00:00Z'));
+    expect(await verifyCode(db, '07700900123', fourth.code, 'phone-friend', null, at('2026-12-11T09:05:00Z'))).toEqual({ success: true, status: 'pending' });
+    expect((await checkDevice(db, 'phone-friend')).status).toBe('pending');
+
+    // Five wrong guesses and the code is dead
+    const fifth = await issueManagerCode(db, evie, at('2026-12-12T09:00:00Z'));
+    const wrong = fifth.code === '000000' ? '111111' : '000000';
+    for (let i = 0; i < 5; i++) await verifyCode(db, '07700900123', wrong, 'phone-x', null, at('2026-12-12T09:01:00Z'));
+    expect((await verifyCode(db, '07700900123', fifth.code, 'phone-x', null, at('2026-12-12T09:02:00Z'))).error).toContain('Too many');
+    await expect(issueManagerCode(db, Number((raw.prepare(`SELECT id FROM staff WHERE first_name = 'Jess'`).get() as any).id))).rejects.toThrow('no mobile number');
   });
 
   it('names the kind of phone for the manager', () => {

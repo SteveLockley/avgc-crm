@@ -168,7 +168,11 @@ export function startStaffApp(options: { demo: boolean }) {
     button.disabled = false;
     if (!reply.ok || !reply.data.success) return signInError(reply.data?.error || 'Could not send a code. Please try again.');
     pendingEmail = email;
-    byId('code-sent').textContent = `We have emailed a six-digit code to ${email}. Type it in here.`;
+    byId('code-sent').textContent = options.demo
+      ? 'Demonstration: no code is sent. Type any six digits.'
+      : reply.data.channel === 'manager'
+        ? 'Type the six-digit code the manager sent you on WhatsApp. If you have not had one, ask the manager to send it.'
+        : `We have emailed a six-digit code to ${email}. Type it in here.`;
     byId('email-form').hidden = true;
     byId('code-form').hidden = false;
     byId<HTMLInputElement>('code').value = '';

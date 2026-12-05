@@ -5,7 +5,9 @@ CREATE TABLE IF NOT EXISTS staff (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     first_name TEXT NOT NULL,
     surname TEXT NOT NULL DEFAULT '',
-    email TEXT,                          -- stored lower-case; sign-in codes go here. Only needed to use the phone app
+    email TEXT,                          -- stored lower-case; sign-in codes can go here
+    mobile TEXT,                         -- digits with country code, e.g. 447700900123; sign-in codes can go here by WhatsApp
+    bank_names TEXT,                     -- how their payments read on the bank statement, comma-separated, e.g. "H BAKER"
     department TEXT,                     -- Bar | Kitchen | Greens | Cleaning | Office
     role TEXT,                           -- e.g. Bar Supervisor, Chef
     employment TEXT NOT NULL DEFAULT 'payroll',   -- 'payroll' (paid through the payroll bureau) | 'self-employed' (invoices the club)
@@ -20,6 +22,7 @@ CREATE TABLE IF NOT EXISTS staff (
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_staff_email ON staff(email);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_staff_mobile ON staff(mobile);
 
 -- Pay, kept apart from the staff record and dated, so a rate change in April
 -- does not rewrite what earlier hours cost. Read only by the Payroll group.

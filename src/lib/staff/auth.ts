@@ -1,12 +1,15 @@
 // Sign-in for the staff app.
 //
-// A member of staff enters their email address and is emailed a six-digit code
-// to type in. A code, not a link, because the app is used from the phone's home
-// screen, and a link opened from the Mail app lands in the browser instead of
-// the installed app.
+// A member of staff signs in with a six-digit code, typed into the app. A code,
+// not a link, because the app is used from the phone's home screen, and a link
+// opened from Mail or WhatsApp lands in the browser instead of the installed app.
+// The code reaches them one of two ways:
+//   - by email: they enter their email address and the app emails the code;
+//   - by WhatsApp: they enter their mobile number, and type the code the
+//     manager sent them from the People page (for staff with no email).
 //
 // Stopping one person clocking in for another:
-//   - the code only works on the phone that asked for it;
+//   - an emailed code only works on the phone that asked for it;
 //   - each person has one phone. The first phone they sign in on is accepted;
 //     any other phone waits until a manager approves it in the CRM, and
 //     approving it retires the old one.
@@ -27,13 +30,17 @@ export function staffDeviceCookieOptions() {
 }
 
 export const CODE_MINUTES = 15;
+export const MANAGER_CODE_HOURS = 48;
+export const STAFF_APP_URL = 'https://www.alnmouthvillage.golf/staff';
 const MAX_ATTEMPTS = 5;
+const ANY_DEVICE = 'any';   // device_hash of a code the manager sent: it is typed into a phone we have not seen yet
 
 export interface StaffMember {
   id: number;
   first_name: string;
   surname: string;
-  email: string;
+  email: string | null;
+  mobile: string | null;
   role: string | null;
   calendar_token: string;
 }
@@ -70,27 +77,56 @@ export function deviceLabel(userAgent: string | null): string {
   return browser ? `${device}, ${browser}` : device;
 }
 
-const findStaff = (db: any, email: string) => db.prepare(
-  `SELECT id, first_name, surname, email, role, calendar_token FROM staff WHERE email = ? AND active = 1`
-).bind(email.trim().toLowerCase()).first() as Promise<StaffMember | null>;
+/**
+ * A mobile number as stored: digits with the country code, no plus. UK numbers
+ * may be typed as 07…; anything else needs its country code. Null if it is not a number.
+ */
+export function normaliseMobile(raw: string): string | null {
+  const typed = String(raw || '').trim();
+  let digits = typed.replace(/\D/g, '');
+  if (typed.startsWith('+')) { /* country code given */ }
+  else if (digits.startsWith('00')) digits = digits.slice(2);
+  else if (/^0\d{10}$/.test(digits)) digits = '44' + digits.slice(1);
+  else if (!digits.startsWith('44')) return null;
+  if (digits.startsWith('44')) return /^447\d{9}$/.test(digits) ? digits : null;
+  return /^[1-9]\d{7,14}$/.test(digits) ? digits : null;
+}
+
+/** Find an active member of staff by what they typed to sign in: an email address or a mobile number. */
+async function findStaff(db: any, who: string): Promise<{ staff: StaffMember | null; by: 'email' | 'mobile' }> {
+  const typed = String(who || '').trim();
+  const columns = 'id, first_name, surname, email, mobile, role, calendar_token';
+  if (typed.includes('@')) {
+    return { by: 'email', staff: await db.prepare(`SELECT ${columns} FROM staff WHERE email = ? AND active = 1`).bind(typed.toLowerCase()).first() };
+  }
+  const mobile = normaliseMobile(typed);
+  return { by: 'mobile', staff: mobile ? await db.prepare(`SELECT ${columns} FROM staff WHERE mobile = ? AND active = 1`).bind(mobile).first() : null };
+}
 
 export async function requestCode(
   db: any,
   env: any,
-  email: string,
+  who: string,
   deviceToken: string,
   now: Date = new Date()
-): Promise<{ success: boolean; error?: string }> {
-  const staff = await findStaff(db, email || '');
+): Promise<{ success: boolean; error?: string; channel?: 'email' | 'manager' }> {
+  const { staff, by } = await findStaff(db, who);
   if (!staff) {
-    return { success: false, error: 'That email address is not on the staff list. Use the address the club has for you, or ask the manager.' };
+    return {
+      success: false,
+      error: by === 'email'
+        ? 'That email address is not on the staff list. Use the address the club has for you, or ask the manager.'
+        : 'That mobile number is not on the staff list. Use the number the club has for you, or ask the manager.',
+    };
   }
+  // By mobile number the code comes from the manager, over WhatsApp. Nothing to send from here.
+  if (by === 'mobile') return { success: true, channel: 'manager' };
 
   // One email a minute per person
   const recent = await db.prepare(
     `SELECT id FROM staff_login_codes WHERE staff_id = ? AND created_at > ?`
   ).bind(staff.id, new Date(now.getTime() - 60_000).toISOString()).first();
-  if (recent) return { success: true };
+  if (recent) return { success: true, channel: 'email' };
 
   const code = sixDigits();
   const inserted = await db.prepare(
@@ -101,7 +137,7 @@ export async function requestCode(
   ).run();
 
   const result = await sendEmail({
-    to: staff.email,
+    to: staff.email!,
     subject: `${code} is your AVGC Staff sign-in code`,
     html: `<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8"></head>
@@ -120,33 +156,65 @@ export async function requestCode(
     await db.prepare(`DELETE FROM staff_login_codes WHERE id = ?`).bind(inserted.meta.last_row_id).run();
     return { success: false, error: 'We could not send the email just now. Please try again in a few minutes.' };
   }
-  return { success: true };
+  return { success: true, channel: 'email' };
+}
+
+/**
+ * A sign-in code for the manager to pass to one of the staff, by WhatsApp. It
+ * works on whichever phone it is first typed into, for two days, and replaces
+ * any earlier one. The one-phone rule still applies to the phone it is used on.
+ */
+export async function issueManagerCode(db: any, staffId: number, now: Date = new Date()): Promise<{ code: string; staff: StaffMember }> {
+  const staff = await db.prepare(
+    `SELECT id, first_name, surname, email, mobile, role, calendar_token FROM staff WHERE id = ? AND active = 1`
+  ).bind(staffId).first() as StaffMember | null;
+  if (!staff) throw new Error('That person is not on the staff list.');
+  if (!staff.mobile) throw new Error(`${staff.first_name} has no mobile number on their record.`);
+  const code = sixDigits();
+  await db.batch([
+    db.prepare(`UPDATE staff_login_codes SET used = 1 WHERE staff_id = ? AND device_hash = ? AND used = 0`).bind(staff.id, ANY_DEVICE),
+    db.prepare(`INSERT INTO staff_login_codes (staff_id, code_hash, device_hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?)`)
+      .bind(staff.id, await sha256(`${staff.id}:${code}`), ANY_DEVICE, new Date(now.getTime() + MANAGER_CODE_HOURS * 3_600_000).toISOString(), now.toISOString()),
+  ]);
+  return { code, staff };
+}
+
+/** A link that opens WhatsApp with the sign-in message to this person ready to send. */
+export function whatsAppCodeLink(staff: Pick<StaffMember, 'first_name' | 'mobile'>, code: string): string {
+  const message = `Hi ${staff.first_name}. To clock in and out at the golf club, open ${STAFF_APP_URL} on your phone and add it to your home screen. `
+    + `Sign in with your mobile number and this code: ${code}. The code works for ${MANAGER_CODE_HOURS / 24} days. Please do not pass it on.`;
+  return `https://wa.me/${staff.mobile}?text=${encodeURIComponent(message)}`;
 }
 
 export async function verifyCode(
   db: any,
-  email: string,
+  who: string,
   code: string,
   deviceToken: string,
   userAgent: string | null,
   now: Date = new Date()
 ): Promise<{ success: true; status: 'signed-in' | 'pending' } | { success: false; error: string }> {
   const wrong = { success: false as const, error: 'That code is not right, or it has expired. Check it, or ask for a new one.' };
-  const staff = await findStaff(db, email || '');
+  const { staff } = await findStaff(db, who);
   if (!staff) return wrong;
 
+  // The newest code emailed to this phone, and the newest one the manager sent
   const deviceHash = await sha256(deviceToken);
-  const pending = await db.prepare(
-    `SELECT id, code_hash, attempts FROM staff_login_codes
-     WHERE staff_id = ? AND device_hash = ? AND used = 0 AND expires_at > ?
-     ORDER BY id DESC LIMIT 1`
-  ).bind(staff.id, deviceHash, now.toISOString()).first() as { id: number; code_hash: string; attempts: number } | null;
-  if (!pending) return wrong;
-  if (pending.attempts >= MAX_ATTEMPTS) {
+  const open = ((await db.prepare(
+    `SELECT id, code_hash, attempts, device_hash FROM staff_login_codes
+     WHERE staff_id = ? AND device_hash IN (?, ?) AND used = 0 AND expires_at > ?
+     ORDER BY id DESC`
+  ).bind(staff.id, deviceHash, ANY_DEVICE, now.toISOString()).all()).results || []) as { id: number; code_hash: string; attempts: number; device_hash: string }[];
+  const candidates = [deviceHash, ANY_DEVICE].map(hash => open.find(c => c.device_hash === hash)).filter(Boolean) as typeof open;
+  if (!candidates.length) return wrong;
+  const live = candidates.filter(c => c.attempts < MAX_ATTEMPTS);
+  if (!live.length) {
     return { success: false, error: 'Too many wrong codes. Ask for a new code and try again.' };
   }
-  if (pending.code_hash !== await sha256(`${staff.id}:${String(code || '').replace(/\D/g, '')}`)) {
-    await db.prepare(`UPDATE staff_login_codes SET attempts = attempts + 1 WHERE id = ?`).bind(pending.id).run();
+  const typed = await sha256(`${staff.id}:${String(code || '').replace(/\D/g, '')}`);
+  const pending = live.find(c => c.code_hash === typed);
+  if (!pending) {
+    await db.batch(live.map(c => db.prepare(`UPDATE staff_login_codes SET attempts = attempts + 1 WHERE id = ?`).bind(c.id)));
     return wrong;
   }
   await db.prepare(`UPDATE staff_login_codes SET used = 1 WHERE id = ?`).bind(pending.id).run();
@@ -183,7 +251,7 @@ export async function checkDevice(db: any, deviceToken: string | undefined, now:
   if (!deviceToken) return { status: 'signed-out' };
   const row = await db.prepare(
     `SELECT d.id AS device_id, d.status, d.last_used_at,
-            s.id, s.first_name, s.surname, s.email, s.role, s.calendar_token
+            s.id, s.first_name, s.surname, s.email, s.mobile, s.role, s.calendar_token
      FROM staff_devices d JOIN staff s ON s.id = d.staff_id
      WHERE d.token_hash = ? AND s.active = 1`
   ).bind(await sha256(deviceToken)).first() as any;
