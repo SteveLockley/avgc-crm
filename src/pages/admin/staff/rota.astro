@@ -1,0 +1,143 @@
+---
+// Staff > Rota: one week, a row per person, a start and finish (or Holiday)
+// for each day. What is saved here is what each person sees in the phone app.
+import AdminLayout from '@/layouts/AdminLayout.astro';
+import StaffNav from '@/components/staff/StaffNav.astro';
+import { CAPABILITIES, adminHasCapability } from '@/lib/permissions';
+import { DEPARTMENTS, StaffAdminError, copyWeek, ratesOn, saveWeekRota, weekRota, type PayRate, type RotaEntry, type RotaWeek } from '@/lib/staff/admin';
+import { addDays, dayLabel, hoursLabel, isDate, ukParts, weekStart } from '@/lib/staff/time';
+
+const db = (Astro.locals.runtime?.env as any)?.DB;
+const by = Astro.locals.user?.email || 'unknown';
+const asked = Astro.url.searchParams.get('week');
+const monday = weekStart(isDate(asked) ? asked : ukParts(new Date()).date);
+
+let error = '';
+let notReady = false;
+let canPay = false;
+let week: RotaWeek | null = null;
+let rates = new Map<number, PayRate>();
+
+try {
+  canPay = await adminHasCapability(db, Astro.locals.user?.email, CAPABILITIES.STAFF_PAY);
+  if (Astro.request.method === 'POST') {
+    const data = await Astro.request.formData();
+    try {
+      if (data.get('_action') === 'copy') {
+        const copied = await copyWeek(db, addDays(monday, -7), monday, by);
+        return Astro.redirect(`/admin/staff/rota?week=${monday}&ok=${copied ? 'copied' : 'nothing'}`);
+      }
+      // One entry for every cell on the page, so emptying a cell clears that day
+      const current = await weekRota(db, monday);
+      const entries: RotaEntry[] = [];
+      for (const row of current.rows) {
+        current.days.forEach((date, day) => {
+          const name = `${row.staff.id}_${day}`;
+          entries.push({
+            staffId: row.staff.id, date,
+            start: String(data.get('s_' + name) || ''), end: String(data.get('e_' + name) || ''),
+            holiday: data.get('h_' + name) === '1',
+          });
+        });
+      }
+      await saveWeekRota(db, monday, entries, by);
+      return Astro.redirect(`/admin/staff/rota?week=${monday}&ok=saved`);
+    } catch (e) {
+      if (!(e instanceof StaffAdminError)) throw e;
+      error = e.message;
+    }
+  }
+  week = await weekRota(db, monday);
+  if (canPay) rates = await ratesOn(db, monday);
+} catch (e: any) {
+  if (/no such table/i.test(e?.message || '')) notReady = true;
+  else throw e;
+}
+
+const ok = ({ saved: 'Rota saved. Staff will see it in the app.', copied: 'Last week copied into the empty days.', nothing: 'Nothing to copy: last week is empty, or this week is already filled.' } as Record<string, string>)[Astro.url.searchParams.get('ok') || ''] || '';
+const groups = week ? [...DEPARTMENTS, null].map(department => ({
+  department, rows: week!.rows.filter(row => (row.staff.department || null) === department),
+})).filter(g => g.rows.length) : [];
+// Hourly staff only: salaries do not vary with the rota
+const hourlyCost = week ? week.rows.reduce((sum, row) => {
+  const rate = rates.get(row.staff.id);
+  return sum + (rate?.pay_basis === 'hourly' ? row.hours * (rate.hourly_rate || 0) : 0);
+}, 0) : 0;
+const thisWeek = weekStart(ukParts(new Date()).date);
+---
+
+<AdminLayout title="Staff rota">
+  <h1 style="margin-bottom: 1rem;">Staff</h1>
+  <StaffNav active="rota" />
+
+  {notReady && <div class="st-msg st-warn">The staff tables are not in the database yet. Run migration 071_staff_time.sql, then reload this page.</div>}
+  {ok && <div class="st-msg st-ok">{ok}</div>}
+  {error && <div class="st-msg st-err">{error} Nothing was saved.</div>}
+
+  {week && (
+    <section class="st-card">
+      <div class="st-row" style="justify-content: space-between; margin-bottom: 0.75rem;">
+        <h2 style="margin: 0;">Week of {dayLabel(week.monday)} {week.monday.slice(0, 4)}</h2>
+        <div class="st-row">
+          <a class="st-btn st-btn-plain st-btn-sm" href={`/admin/staff/rota?week=${addDays(week.monday, -7)}`}>Earlier week</a>
+          {week.monday !== thisWeek && <a class="st-btn st-btn-plain st-btn-sm" href="/admin/staff/rota">This week</a>}
+          <a class="st-btn st-btn-plain st-btn-sm" href={`/admin/staff/rota?week=${addDays(week.monday, 7)}`}>Later week</a>
+        </div>
+      </div>
+
+      {week.rows.length === 0 ? <p class="st-muted">Add people on the People tab first.</p> : (
+        <form method="POST">
+          <div class="st-scroll">
+            <table class="st-table st-rota">
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  {week.days.map(date => <th>{dayLabel(date)}</th>)}
+                  <th class="num">Hours</th>
+                </tr>
+              </thead>
+              <tbody>
+                {groups.map(group => (
+                  <>
+                    <tr class="st-dept"><td colspan="9">{group.department || 'No department'}</td></tr>
+                    {group.rows.map(row => (
+                      <tr>
+                        <td><strong>{row.staff.first_name} {row.staff.surname}</strong><br><span class="st-muted">{row.staff.role}</span></td>
+                        {row.cells.map((cell, day) => (
+                          <td>
+                            <input type="time" name={`s_${row.staff.id}_${day}`} value={cell?.kind === 'shift' ? cell.start : ''} aria-label={`${row.staff.first_name} ${dayLabel(week!.days[day])} start`}>
+                            <input type="time" name={`e_${row.staff.id}_${day}`} value={cell?.kind === 'shift' ? cell.end : ''} aria-label={`${row.staff.first_name} ${dayLabel(week!.days[day])} finish`}>
+                            <label class="st-hol"><input type="checkbox" name={`h_${row.staff.id}_${day}`} value="1" checked={cell?.kind === 'holiday'}> Holiday</label>
+                          </td>
+                        ))}
+                        <td class="num">
+                          {hoursLabel(row.hours)}
+                          {row.staff.contracted_hours != null && <><br><span class="st-muted">of {row.staff.contracted_hours}</span></>}
+                        </td>
+                      </tr>
+                    ))}
+                  </>
+                ))}
+                <tr class="st-total">
+                  <td>Hours each day</td>
+                  {week.hoursByDay.map(hours => <td>{hours ? hoursLabel(hours) : ''}</td>)}
+                  <td class="num">{hoursLabel(week.totalHours)}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="st-row" style="margin-top: 0.9rem;">
+            <button class="st-btn">Save rota</button>
+            <button class="st-btn st-btn-plain" name="_action" value="copy" formnovalidate>Copy last week into the empty days</button>
+            <span class="st-muted">Top box is the start, bottom box the finish. A finish earlier than the start runs past midnight.</span>
+          </div>
+        </form>
+      )}
+      {canPay && week.rows.length > 0 && (
+        <p class="st-muted" style="margin-top: 0.75rem;">
+          Hourly wages for this rota: £{hourlyCost.toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}, before holiday pay, National Insurance and pension, and not counting salaried staff.
+        </p>
+      )}
+    </section>
+  )}
+</AdminLayout>

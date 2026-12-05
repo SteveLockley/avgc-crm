@@ -34,6 +34,11 @@ const navItems = [
     { href: '/admin/sage/history', label: 'Historical Trends', icon: 'trending-up' },
     { href: '/admin/sage', label: 'API Explorer', icon: 'terminal' },
   ]},
+  { href: '/admin/staff', label: 'Staff', icon: 'clock', children: [
+    { href: '/admin/staff', label: 'People', icon: 'users' },
+    { href: '/admin/staff/rota', label: 'Rota', icon: 'calendar' },
+    { href: '/admin/staff/time', label: 'Hours & Payroll', icon: 'clock' },
+  ]},
   { href: '/admin/statistics', label: 'Statistics', icon: 'bar-chart-2' },
   { href: '/admin/energy', label: 'Energy', icon: 'zap' },
   { href: '/admin/permissions', label: 'Permissions', icon: 'shield' },
@@ -954,6 +959,7 @@ const isItemActive = (item: any) => {
             <button class={`nav-group-header ${isItemActive(item) ? 'active' : ''}`} data-nav-toggle>
               {item.icon === 'compass' && <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>}
             {item.icon === 'pound-sign' && <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="9" y1="3" x2="9" y2="14"/><path d="M5 7h6.5a2.5 2.5 0 0 1 0 5H5"/><path d="M5 14h10"/><path d="M5 20h10"/></svg>}
+            {item.icon === 'clock' && <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>}
               <span>{item.label}</span>
               <svg class="nav-group-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"/></svg>
             </button>
@@ -965,6 +971,7 @@ const isItemActive = (item: any) => {
                 >
                   {child.icon === 'utensils' && <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 2v7c0 1.1.9 2 2 2h4a2 2 0 0 0 2-2V2"/><path d="M7 2v20"/><path d="M21 15V2v0a5 5 0 0 0-5 5v6c0 1.1.9 2 2 2h3zm0 0v7"/></svg>}
                   {child.icon === 'clock' && <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>}
+                  {child.icon === 'users' && <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>}
                   {child.icon === 'trophy' && <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="14.5 17.5 3 6 3 3 21 3 21 6 9.5 17.5"/><line x1="12" y1="17.5" x2="12" y2="21"/><line x1="9" y1="21" x2="15" y2="21"/><path d="M21 6c0 3-2 5.5-9 5.5S3 9 3 6"/></svg>}
                   {child.icon === 'wallet' && <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 12V22H4V12"/><path d="M22 7H2v5h20V7z"/><path d="M12 22V7"/><path d="M12 7H7.5a2.5 2.5 0 0 1 0-5C11 2 12 7 12 7z"/><path d="M12 7h4.5a2.5 2.5 0 0 0 0-5C13 2 12 7 12 7z"/></svg>}
                   {child.icon === 'sitemap' && <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="5" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="8.5" y="16" width="7" height="5" rx="1"/><line x1="6.5" y1="8" x2="6.5" y2="13"/><line x1="17.5" y1="8" x2="17.5" y2="13"/><line x1="6.5" y1="13" x2="17.5" y2="13"/><line x1="12" y1="13" x2="12" y2="16"/></svg>}

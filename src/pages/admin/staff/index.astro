@@ -1,0 +1,276 @@
+---
+// Staff > People: who works at the club, their pay (Payroll group only), their
+// phones for the clock-in app, and where "at the club" is.
+import AdminLayout from '@/layouts/AdminLayout.astro';
+import StaffNav from '@/components/staff/StaffNav.astro';
+import { CAPABILITIES, adminHasCapability } from '@/lib/permissions';
+import {
+  DEPARTMENTS, EMPLOYMENT, StaffAdminError, listDevices, listSites, listStaff, ratesOn, removeSite, resetDevices,
+  saveSite, saveStaff, setRate, type DeviceRow, type PayRate, type StaffRecord,
+} from '@/lib/staff/admin';
+import { decideDevice } from '@/lib/staff/auth';
+import { ukParts } from '@/lib/staff/time';
+
+const db = (Astro.locals.runtime?.env as any)?.DB;
+const by = Astro.locals.user?.email || 'unknown';
+const url = Astro.url;
+const today = ukParts(new Date()).date;
+
+let error = '';
+let notReady = false;
+let canPay = false;
+let staff: StaffRecord[] = [];
+let devices: DeviceRow[] = [];
+let sites: Awaited<ReturnType<typeof listSites>> = [];
+let rates = new Map<number, PayRate>();
+let history: PayRate[] = [];
+let form: Record<string, any> | null = null;
+
+try {
+  canPay = await adminHasCapability(db, Astro.locals.user?.email, CAPABILITIES.STAFF_PAY);
+
+  if (Astro.request.method === 'POST') {
+    const data = Object.fromEntries((await Astro.request.formData()).entries()) as Record<string, string>;
+    const id = Number(data.id) || null;
+    try {
+      switch (data._action) {
+        case 'save-staff': {
+          const saved = await saveStaff(db, { ...data, active: data.active === '1' }, id);
+          if (canPay && data.new_rate_from) await setRate(db, saved, { effective_from: data.new_rate_from, pay_basis: data.pay_basis, hourly_rate: data.hourly_rate, annual_salary: data.annual_salary }, by);
+          return Astro.redirect('/admin/staff?ok=saved');
+        }
+        case 'device-approve': await decideDevice(db, Number(data.device), true, by); return Astro.redirect('/admin/staff?ok=approved');
+        case 'device-decline': await decideDevice(db, Number(data.device), false, by); return Astro.redirect('/admin/staff?ok=declined');
+        case 'reset-phones': await resetDevices(db, Number(data.id)); return Astro.redirect('/admin/staff?ok=reset');
+        case 'save-site': await saveSite(db, data, id); return Astro.redirect('/admin/staff?ok=site#club');
+        case 'remove-site': await removeSite(db, Number(data.id)); return Astro.redirect('/admin/staff?ok=site#club');
+      }
+    } catch (e) {
+      if (!(e instanceof StaffAdminError)) throw e;
+      error = e.message;
+      if (data._action === 'save-staff') form = { ...data, id };
+    }
+  }
+
+  staff = await listStaff(db, { includeInactive: true });
+  devices = await listDevices(db);
+  sites = await listSites(db);
+  if (canPay) rates = await ratesOn(db, today);
+
+  const editId = Number(url.searchParams.get('edit')) || null;
+  if (!form && editId) form = staff.find(s => s.id === editId) || null;
+  if (!form && url.searchParams.has('add')) form = { active: 1, employment: 'payroll' };
+  if (canPay && form?.id) {
+    history = ((await db.prepare(
+      `SELECT staff_id, effective_from, pay_basis, hourly_rate, annual_salary FROM staff_pay_rates WHERE staff_id = ? ORDER BY effective_from DESC`
+    ).bind(form.id).all()).results || []) as PayRate[];
+  }
+} catch (e: any) {
+  if (/no such table/i.test(e?.message || '')) notReady = true;
+  else throw e;
+}
+
+const okMessages: Record<string, string> = {
+  saved: 'Saved.', approved: 'Phone approved. Their previous phone no longer works.', declined: 'Phone turned down.',
+  reset: 'Phones forgotten. The next phone they sign in on will be accepted.', site: 'Club location updated.',
+};
+const ok = okMessages[url.searchParams.get('ok') || ''] || '';
+const money = (n: number | null | undefined) => (n == null ? '' : '£' + n.toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+const rateText = (r?: PayRate) => !r ? 'Not set' : r.pay_basis === 'hourly' ? `${money(r.hourly_rate)} an hour` : `${money(r.annual_salary)} a year`;
+const when = (iso: string) => new Date(iso).toLocaleString('en-GB', { timeZone: 'Europe/London', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+const pending = devices.filter(d => d.status === 'pending');
+const phoneOf = (id: number) => devices.find(d => d.staff_id === id && d.status === 'active');
+const groups = [...DEPARTMENTS, null].map(department => ({
+  department, people: staff.filter(s => s.active && (s.department || null) === department),
+})).filter(g => g.people.length);
+const leavers = staff.filter(s => !s.active);
+---
+
+<AdminLayout title="Staff">
+  <h1 style="margin-bottom: 1rem;">Staff</h1>
+  <StaffNav active="people" />
+
+  {notReady && <div class="st-msg st-warn">The staff tables are not in the database yet. Run migration 071_staff_time.sql, then reload this page.</div>}
+  {ok && <div class="st-msg st-ok">{ok}</div>}
+  {error && <div class="st-msg st-err">{error}</div>}
+
+  {pending.map(device => (
+    <div class="st-msg st-warn st-row">
+      <span><strong>{device.first_name} {device.surname}</strong> has signed in on a different phone ({device.label || 'unknown device'}, {when(device.created_at)}). It cannot clock in until you approve it. Approve it only if you know they have changed phone.</span>
+      <form method="POST" class="st-inline"><input type="hidden" name="_action" value="device-approve"><input type="hidden" name="device" value={device.id}><button class="st-btn st-btn-sm">Approve</button></form>
+      <form method="POST" class="st-inline"><input type="hidden" name="_action" value="device-decline"><input type="hidden" name="device" value={device.id}><button class="st-btn st-btn-danger st-btn-sm">Turn down</button></form>
+    </div>
+  ))}
+
+  {form && !notReady && (
+    <section class="st-card" id="edit">
+      <h2>{form.id ? `Edit ${form.first_name || ''} ${form.surname || ''}` : 'Add a member of staff'}</h2>
+      <form method="POST" class="st-form">
+        <input type="hidden" name="_action" value="save-staff">
+        <input type="hidden" name="id" value={form.id || ''}>
+        <label>First name<input name="first_name" value={form.first_name || ''} required></label>
+        <label>Surname<input name="surname" value={form.surname || ''}></label>
+        <label>Email (for the phone app)<input type="email" name="email" value={form.email || ''}></label>
+        <label>Department
+          <select name="department">
+            <option value="">Not set</option>
+            {DEPARTMENTS.map(d => <option value={d} selected={form!.department === d}>{d}</option>)}
+          </select>
+        </label>
+        <label>Job<input name="role" value={form.role || ''} placeholder="e.g. Bar Supervisor"></label>
+        <label>How they are paid
+          <select name="employment">
+            {Object.entries(EMPLOYMENT).map(([value, label]) => <option value={value} selected={form!.employment === value}>{label}</option>)}
+          </select>
+        </label>
+        <label>Payroll number<input name="payroll_ref" value={form.payroll_ref || ''}></label>
+        <label>Contracted hours a week<input name="contracted_hours" inputmode="decimal" value={form.contracted_hours ?? ''}></label>
+        <label>Holiday entitlement (days a year)<input name="holiday_days" inputmode="decimal" value={form.holiday_days ?? ''}></label>
+        <label>Start date<input type="date" name="start_date" value={form.start_date || ''}></label>
+        <label>Leaving date<input type="date" name="leave_date" value={form.leave_date || ''}></label>
+        <label>Status
+          <select name="active">
+            <option value="1" selected={String(form.active) !== '0'}>Working here</option>
+            <option value="0" selected={String(form.active) === '0'}>Left</option>
+          </select>
+        </label>
+        <label class="st-wide">Notes<input name="notes" value={form.notes || ''}></label>
+
+        {canPay && (
+          <div class="st-wide">
+            <h3>Pay</h3>
+            <p class="st-muted">
+              {form.id ? `Current: ${rateText(rates.get(form.id))}.` : ''} To set or change the rate, enter the date it starts. Earlier hours keep the rate they were worked at.
+            </p>
+            <div class="st-form">
+              <label>New rate starts on<input type="date" name="new_rate_from"></label>
+              <label>Paid
+                <select name="pay_basis"><option value="hourly">By the hour</option><option value="salaried">A salary</option></select>
+              </label>
+              <label>Hourly rate (£)<input name="hourly_rate" inputmode="decimal"></label>
+              <label>Annual salary (£)<input name="annual_salary" inputmode="decimal"></label>
+            </div>
+            {history.length > 0 && (
+              <table class="st-table" style="margin-top: 0.6rem; max-width: 420px;">
+                <thead><tr><th>From</th><th>Rate</th></tr></thead>
+                <tbody>{history.map(rate => <tr><td>{rate.effective_from}</td><td>{rateText(rate)}</td></tr>)}</tbody>
+              </table>
+            )}
+          </div>
+        )}
+        <div class="st-wide st-row">
+          <button class="st-btn">Save</button>
+          <a href="/admin/staff" class="st-btn st-btn-plain">Cancel</a>
+        </div>
+      </form>
+      {form.id && (
+        <form method="POST" style="margin-top: 0.75rem;" onsubmit="return confirm('Forget this person\'s phones? They will need to sign in again.')">
+          <input type="hidden" name="_action" value="reset-phones"><input type="hidden" name="id" value={form.id}>
+          <button class="st-btn st-btn-danger st-btn-sm">Forget their phones</button>
+          <span class="st-muted"> Use this if they have lost their phone, or you want their next sign-in accepted without approval.</span>
+        </form>
+      )}
+    </section>
+  )}
+
+  {!notReady && (
+    <section class="st-card">
+      <div class="st-row" style="justify-content: space-between;">
+        <h2>People</h2>
+        <a href="/admin/staff?add#edit" class="st-btn st-btn-sm">Add a member of staff</a>
+      </div>
+      {!canPay && <p class="st-muted">Pay rates are shown only to the Payroll group (manager, secretary, treasurer).</p>}
+      {staff.length === 0 ? <p class="st-muted">Nobody has been added yet.</p> : (
+        <div class="st-scroll">
+          <table class="st-table">
+            <thead>
+              <tr><th>Name</th><th>Job</th><th>Paid</th><th class="num">Hours a week</th><th class="num">Holiday days</th>{canPay && <th>Rate</th>}<th>Phone app</th><th></th></tr>
+            </thead>
+            <tbody>
+              {groups.map(group => (
+                <>
+                  <tr class="st-dept"><td colspan={canPay ? 8 : 7}>{group.department || 'No department'}</td></tr>
+                  {group.people.map(person => {
+                    const phone = phoneOf(person.id);
+                    return (
+                      <tr>
+                        <td>{person.first_name} {person.surname}</td>
+                        <td>{person.role}</td>
+                        <td>{person.employment === 'payroll' ? `Payroll${person.payroll_ref ? ' ' + person.payroll_ref : ''}` : 'Self-employed'}</td>
+                        <td class="num">{person.contracted_hours ?? ''}</td>
+                        <td class="num">{person.holiday_days ?? ''}</td>
+                        {canPay && <td>{person.employment === 'payroll' ? rateText(rates.get(person.id)) : ''}</td>}
+                        <td>
+                          {phone ? <span class="st-pill">{phone.label || 'Signed in'}</span>
+                            : !person.email ? <span class="st-muted">No email</span>
+                            : <span class="st-muted">Not signed in yet</span>}
+                        </td>
+                        <td><a href={`/admin/staff?edit=${person.id}#edit`}>Edit</a></td>
+                      </tr>
+                    );
+                  })}
+                </>
+              ))}
+              {leavers.length > 0 && <tr class="st-dept"><td colspan={canPay ? 8 : 7}>Left</td></tr>}
+              {leavers.map(person => (
+                <tr>
+                  <td>{person.first_name} {person.surname}</td><td>{person.role}</td><td></td><td></td><td></td>{canPay && <td></td>}
+                  <td>{person.leave_date ? `Left ${person.leave_date}` : ''}</td>
+                  <td><a href={`/admin/staff?edit=${person.id}#edit`}>Edit</a></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  )}
+
+  {!notReady && (
+    <section class="st-card" id="club">
+      <h2>Where the club is</h2>
+      <p class="st-muted">
+        A clock-in counts as "at the club" when the phone is within the distance given of one of these places. Anything else is still recorded, and flagged on Hours & payroll.
+        {sites.length === 0 && ' Until a place is set here, locations are not checked.'}
+      </p>
+      {sites.length > 0 && (
+        <table class="st-table" style="max-width: 640px;">
+          <thead><tr><th>Place</th><th class="num">Within</th><th>Position</th><th></th></tr></thead>
+          <tbody>
+            {sites.map(site => (
+              <tr>
+                <td>{site.name}</td><td class="num">{site.radius_m} m</td><td>{site.lat.toFixed(5)}, {site.lng.toFixed(5)}</td>
+                <td><form method="POST" class="st-inline"><input type="hidden" name="_action" value="remove-site"><input type="hidden" name="id" value={site.id}><button class="st-btn st-btn-danger st-btn-sm">Remove</button></form></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      <form method="POST" class="st-form" style="margin-top: 0.9rem;">
+        <input type="hidden" name="_action" value="save-site">
+        <label>Place<input name="name" placeholder="Clubhouse" required></label>
+        <label>Latitude<input name="lat" id="site-lat" inputmode="decimal" required></label>
+        <label>Longitude<input name="lng" id="site-lng" inputmode="decimal" required></label>
+        <label>Within (metres)<input name="radius_m" value="150" inputmode="numeric"></label>
+        <div class="st-wide st-row">
+          <button type="button" class="st-btn st-btn-plain" id="site-here">Use where I am now</button>
+          <button class="st-btn">Add place</button>
+          <span class="st-muted" id="site-note">Stand at the place with a phone or laptop and press "Use where I am now".</span>
+        </div>
+      </form>
+    </section>
+  )}
+
+  <script is:inline>
+    document.getElementById('site-here')?.addEventListener('click', () => {
+      const note = document.getElementById('site-note');
+      if (!navigator.geolocation) { note.textContent = 'This device cannot give its location.'; return; }
+      note.textContent = 'Finding where you are…';
+      navigator.geolocation.getCurrentPosition(p => {
+        document.getElementById('site-lat').value = p.coords.latitude.toFixed(6);
+        document.getElementById('site-lng').value = p.coords.longitude.toFixed(6);
+        note.textContent = 'Found, accurate to about ' + Math.round(p.coords.accuracy) + ' m. Check the place name, then press Add place.';
+      }, () => { note.textContent = 'Could not get a location. Allow location for this site and try again.'; }, { enableHighAccuracy: true, timeout: 15000 });
+    });
+  </script>
+</AdminLayout>

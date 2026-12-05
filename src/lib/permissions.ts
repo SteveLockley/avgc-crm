@@ -9,6 +9,7 @@ export const CAPABILITIES = {
   COMMITTEE_PORTAL: 'committee.portal',
   DOCUMENTS_VIEW_ALL: 'documents.view_all',
   FINANCE_INCOME_EXPENDITURE: 'finance.income_expenditure',
+  STAFF_PAY: 'staff.pay',
 } as const;
 
 export type Capability = typeof CAPABILITIES[keyof typeof CAPABILITIES];
@@ -17,9 +18,11 @@ export const CAPABILITY_LABELS: Record<string, string> = {
   'committee.portal': 'Committee portal access',
   'documents.view_all': 'View all member documents (including unpublished)',
   'finance.income_expenditure': 'View Income & Expenditure (Cash Based) reports',
+  'staff.pay': 'See and change staff pay rates and prepare the payroll hours sheet',
 };
 
 export const COMMITTEE_GROUP_KEY = 'committee';
+export const PAYROLL_GROUP_KEY = 'payroll';
 
 export interface PermissionGroup {
   id: number;

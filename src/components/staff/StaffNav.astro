@@ -1,0 +1,54 @@
+---
+// Tabs and shared styles for the Staff pages in the CRM.
+interface Props { active: 'people' | 'rota' | 'time'; }
+const { active } = Astro.props;
+const tabs = [
+  { key: 'people', href: '/admin/staff', label: 'People' },
+  { key: 'rota', href: '/admin/staff/rota', label: 'Rota' },
+  { key: 'time', href: '/admin/staff/time', label: 'Hours & payroll' },
+];
+---
+<nav class="st-tabs">
+  {tabs.map(tab => <a href={tab.href} class={tab.key === active ? 'st-tab st-tab-on' : 'st-tab'}>{tab.label}</a>)}
+</nav>
+
+<style is:global>
+  .st-tabs { display: flex; gap: 0.25rem; border-bottom: 2px solid #e2e2e2; margin-bottom: 1.25rem; }
+  .st-tab { padding: 0.6rem 1.1rem; text-decoration: none; color: #555; font-weight: 600; border-bottom: 3px solid transparent; margin-bottom: -2px; }
+  .st-tab-on { color: #1a4d2e; border-bottom-color: #1a4d2e; }
+  .st-card { background: #fff; border-radius: 10px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); padding: 1.25rem 1.5rem; margin-bottom: 1.25rem; }
+  .st-card h2 { font-size: 1.1rem; margin: 0 0 0.75rem; color: #1a4d2e; }
+  .st-card h3 { font-size: 0.95rem; margin: 1rem 0 0.4rem; }
+  .st-muted { color: #666; font-size: 0.9rem; }
+  .st-table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+  .st-table th, .st-table td { text-align: left; padding: 0.45rem 0.6rem; border-bottom: 1px solid #eee; vertical-align: top; }
+  .st-table th { background: #f6f6f4; font-weight: 600; white-space: nowrap; }
+  .st-table td.num, .st-table th.num { text-align: right; }
+  .st-table tr.st-dept td { background: #eef4ef; font-weight: 700; color: #1a4d2e; }
+  .st-table tr.st-total td { font-weight: 700; border-top: 2px solid #ccc; }
+  .st-scroll { overflow-x: auto; }
+  .st-msg { border-radius: 8px; padding: 0.7rem 1rem; margin-bottom: 1rem; border: 1px solid; }
+  .st-ok { background: #f1f8f3; border-color: #b7dfc3; color: #1e4d2b; }
+  .st-err { background: #fdecea; border-color: #f1b0aa; color: #8a1c13; }
+  .st-warn { background: #fff6e5; border-color: #f0c36d; color: #6b4a00; }
+  .st-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 0.75rem 1rem; align-items: end; }
+  .st-form label { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.85rem; font-weight: 600; color: #444; }
+  .st-form input, .st-form select, .st-form textarea, .st-in { font: inherit; padding: 0.45rem 0.55rem; border: 1px solid #ccc; border-radius: 6px; background: #fff; }
+  .st-form .st-wide { grid-column: 1 / -1; }
+  .st-btn { font: inherit; font-weight: 600; padding: 0.5rem 0.95rem; border-radius: 6px; border: 1px solid #1a4d2e; background: #1a4d2e; color: #fff; cursor: pointer; text-decoration: none; display: inline-block; }
+  .st-btn-plain { background: #fff; color: #1a4d2e; }
+  .st-btn-danger { background: #fff; color: #a3261e; border-color: #a3261e; }
+  .st-btn-sm { padding: 0.25rem 0.6rem; font-size: 0.82rem; }
+  .st-row { display: flex; gap: 0.6rem; align-items: center; flex-wrap: wrap; }
+  .st-flag { display: inline-block; background: #fff6e5; color: #6b4a00; border: 1px solid #f0c36d; border-radius: 999px; padding: 0 0.5rem; font-size: 0.78rem; margin: 0 0.25rem 0.15rem 0; white-space: nowrap; }
+  .st-pill { display: inline-block; border-radius: 999px; padding: 0 0.5rem; font-size: 0.78rem; background: #eef4ef; color: #1a4d2e; }
+  .st-pill-wait { background: #fff6e5; color: #6b4a00; }
+  .st-inline { display: inline; }
+  .st-rota input[type=time] { width: 6.4rem; padding: 0.2rem 0.3rem; font: inherit; font-size: 0.85rem; border: 1px solid #ccc; border-radius: 5px; display: block; margin-bottom: 0.2rem; }
+  .st-rota td { min-width: 7.2rem; }
+  .st-rota td:first-child, .st-rota th:first-child { position: sticky; left: 0; background: #fff; min-width: 9rem; z-index: 1; }
+  .st-rota th:first-child { background: #f6f6f4; }
+  .st-rota label.st-hol { font-size: 0.78rem; color: #666; display: flex; gap: 0.25rem; align-items: center; }
+  details.st-edit summary { cursor: pointer; color: #1a4d2e; font-size: 0.85rem; }
+  details.st-edit[open] { background: #f8f8f6; padding: 0.5rem; border-radius: 6px; }
+</style>
