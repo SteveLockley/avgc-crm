@@ -1,11 +1,12 @@
 ---
 // Tabs and shared styles for the Staff pages in the CRM.
-interface Props { active: 'people' | 'rota' | 'time'; }
+interface Props { active: 'people' | 'rota' | 'time' | 'wages'; }
 const { active } = Astro.props;
 const tabs = [
   { key: 'people', href: '/admin/staff', label: 'People' },
   { key: 'rota', href: '/admin/staff/rota', label: 'Rota' },
   { key: 'time', href: '/admin/staff/time', label: 'Hours & payroll' },
+  { key: 'wages', href: '/admin/staff/wages', label: 'Wages in Sage' },
 ];
 ---
 <nav class="st-tabs">

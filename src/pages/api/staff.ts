@@ -1,7 +1,8 @@
 /**
  * The staff app's API. POST /api/staff { action, … }
  *
- *   request-code { email }            email a sign-in code to a member of staff
+ *   request-code { email }            start signing in: `email` is an email address (a code is emailed)
+ *                                     or a mobile number (the code comes from the manager, by WhatsApp)
  *   verify-code  { email, code }      sign this phone in (or queue it for a manager's approval)
  *   state                             who is signed in, whether they are clocked in, their shifts
  *   clock-in     { position }

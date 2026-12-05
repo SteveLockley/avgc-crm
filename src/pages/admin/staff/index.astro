@@ -8,7 +8,7 @@ import {
   DEPARTMENTS, EMPLOYMENT, StaffAdminError, listDevices, listSites, listStaff, ratesOn, removeSite, resetDevices,
   saveSite, saveStaff, setRate, type DeviceRow, type PayRate, type StaffRecord,
 } from '@/lib/staff/admin';
-import { decideDevice } from '@/lib/staff/auth';
+import { decideDevice, issueManagerCode, whatsAppCodeLink } from '@/lib/staff/auth';
 import { ukParts } from '@/lib/staff/time';
 
 const db = (Astro.locals.runtime?.env as any)?.DB;
@@ -41,6 +41,12 @@ try {
         }
         case 'device-approve': await decideDevice(db, Number(data.device), true, by); return Astro.redirect('/admin/staff?ok=approved');
         case 'device-decline': await decideDevice(db, Number(data.device), false, by); return Astro.redirect('/admin/staff?ok=declined');
+        case 'whatsapp-code': {
+          // Opens WhatsApp (in a new tab) with the sign-in message ready for the manager to send
+          let issued;
+          try { issued = await issueManagerCode(db, Number(data.id)); } catch (e: any) { throw new StaffAdminError(e.message); }
+          return Astro.redirect(whatsAppCodeLink(issued.staff, issued.code));
+        }
         case 'reset-phones': await resetDevices(db, Number(data.id)); return Astro.redirect('/admin/staff?ok=reset');
         case 'save-site': await saveSite(db, data, id); return Astro.redirect('/admin/staff?ok=site#club');
         case 'remove-site': await removeSite(db, Number(data.id)); return Astro.redirect('/admin/staff?ok=site#club');
@@ -110,7 +116,9 @@ const leavers = staff.filter(s => !s.active);
         <input type="hidden" name="id" value={form.id || ''}>
         <label>First name<input name="first_name" value={form.first_name || ''} required></label>
         <label>Surname<input name="surname" value={form.surname || ''}></label>
-        <label>Email (for the phone app)<input type="email" name="email" value={form.email || ''}></label>
+        <label>Mobile number (for the phone app)<input type="tel" name="mobile" value={form.mobile ? '+' + form.mobile : ''} placeholder="07…"></label>
+        <label>Email (optional)<input type="email" name="email" value={form.email || ''}></label>
+        <label>Name on bank payments<input name="bank_names" value={form.bank_names || ''} placeholder="e.g. J SMITH"></label>
         <label>Department
           <select name="department">
             <option value="">Not set</option>
@@ -202,8 +210,14 @@ const leavers = staff.filter(s => !s.active);
                         {canPay && <td>{person.employment === 'payroll' ? rateText(rates.get(person.id)) : ''}</td>}
                         <td>
                           {phone ? <span class="st-pill">{phone.label || 'Signed in'}</span>
-                            : !person.email ? <span class="st-muted">No email</span>
+                            : !person.email && !person.mobile ? <span class="st-muted">No mobile number or email</span>
                             : <span class="st-muted">Not signed in yet</span>}
+                          {!phone && person.mobile && (
+                            <form method="POST" target="_blank" class="st-inline">
+                              <input type="hidden" name="_action" value="whatsapp-code"><input type="hidden" name="id" value={person.id}>
+                              <button class="st-btn st-btn-plain st-btn-sm" title="Opens WhatsApp with their sign-in code ready to send">Send code by WhatsApp</button>
+                            </form>
+                          )}
                         </td>
                         <td><a href={`/admin/staff?edit=${person.id}#edit`}>Edit</a></td>
                       </tr>

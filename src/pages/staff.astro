@@ -36,7 +36,7 @@ const demo = Astro.url.searchParams.has('demo');
     .error { color: var(--red); font-weight: 600; }
 
     form { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
-    input[type=email], input[type=text], .time-input { font: inherit; font-size: 20px; padding: 14px; border: 2px solid var(--line); border-radius: 12px; width: 100%; background: #fff; color: var(--ink); }
+    input[type=text], .time-input { font: inherit; font-size: 20px; padding: 14px; border: 2px solid var(--line); border-radius: 12px; width: 100%; background: #fff; color: var(--ink); }
     input:focus { outline: none; border-color: var(--green-light); }
     #code { letter-spacing: 0.4em; text-align: center; font-size: 28px; }
 
@@ -86,22 +86,22 @@ const demo = Astro.url.searchParams.has('demo');
         <div class="who" id="who">Staff</div>
       </div>
     </header>
-    <div class="demo" id="demo-banner" hidden>Demonstration. Nothing here is saved, and no email is sent: any email address and any code will do.</div>
+    <div class="demo" id="demo-banner" hidden>Demonstration. Nothing is saved and no code is sent. Type anything to sign in, then any six digits as the code.</div>
 
     <section class="view" id="view-loading"><div class="spinner" role="status" aria-label="Loading"></div></section>
 
     <section class="view" id="view-signin" hidden>
       <h1>Sign in</h1>
       <form id="email-form">
-        <label for="email">Enter the email address the club has for you. We will email you a six-digit code.</label>
-        <input type="email" id="email" name="email" autocomplete="email" inputmode="email" required>
-        <button type="submit" class="big" id="email-button">Email me a code</button>
+        <label for="email">Enter your mobile number, or the email address the club has for you.</label>
+        <input type="text" id="email" name="email" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" required>
+        <button type="submit" class="big" id="email-button">Next</button>
       </form>
       <form id="code-form" hidden>
         <label for="code" id="code-sent"></label>
         <input type="text" id="code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required>
         <button type="submit" class="big" id="code-button">Sign in</button>
-        <button type="button" class="link" id="code-back">Use a different email address</button>
+        <button type="button" class="link" id="code-back">Go back</button>
       </form>
       <p class="error" id="signin-error" hidden></p>
       <p class="muted">You only do this once. This phone then stays signed in.</p>

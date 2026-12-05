@@ -1,0 +1,359 @@
+---
+// Staff > Wages in Sage: the month's figures from the payroll bureau, who is
+// paid what under which Sage heading, a check of what Sage holds, and the
+// once-only recording of the month's payments in Sage. Payroll group only.
+import AdminLayout from '@/layouts/AdminLayout.astro';
+import StaffNav from '@/components/staff/StaffNav.astro';
+import { CAPABILITIES, adminHasCapability } from '@/lib/permissions';
+import { StaffAdminError } from '@/lib/staff/admin';
+import { ukParts } from '@/lib/staff/time';
+import {
+  LIVE_CONFIRM, addAdvance, checkMonthInSage, isMonth, loadHeadings, loadMode, money, monthBounds, monthLabel, monthPlan,
+  recordInSage, removeAdvance, sageFor, saveFigures, saveMode, shiftMonth,
+  type Heading, type Plan, type RecordOutcome, type SageMonth, type WagesMode,
+} from '@/lib/staff/wages';
+
+const env = Astro.locals.runtime?.env as any;
+const db = env?.DB;
+const by = Astro.locals.user?.email || 'unknown';
+const params = Astro.url.searchParams;
+const today = ukParts(new Date()).date;
+const month = isMonth(params.get('month')) ? params.get('month')! : today.slice(0, 7);
+const here = `/admin/staff/wages?month=${month}`;
+// Under test a stand-in for Sage can be supplied
+const sage = (role: 'live' | 'test') => (Astro.locals as any).sageWages?.(role) ?? sageFor(env, role);
+
+let error = '';
+let notReady = false;
+let canPay = false;
+let plan: Plan | null = null;
+let headings: Heading[] = [];
+let mode: WagesMode = 'dry_run';
+let inSage: SageMonth | null = null;
+let sageError = '';
+let outcome: RecordOutcome | null = null;
+
+try {
+  canPay = await adminHasCapability(db, Astro.locals.user?.email, CAPABILITIES.STAFF_PAY);
+
+  if (canPay && Astro.request.method === 'POST') {
+    const data = Object.fromEntries((await Astro.request.formData()).entries()) as Record<string, string>;
+    try {
+      switch (data._action) {
+        case 'figures': {
+          const ids = [...new Set(Object.keys(data).map(key => /^(?:n|t|p)_(\d+)$/.exec(key)?.[1]).filter(Boolean))] as string[];
+          await saveFigures(db, month, ids.map(id => ({ staffId: Number(id), net: data[`n_${id}`], tax: data[`t_${id}`], pension: data[`p_${id}`] })), by);
+          return Astro.redirect(here + '&ok=figures');
+        }
+        case 'advance': await addAdvance(db, month, { staffId: data.staff_id, date: data.date, amount: data.amount, note: data.note }, by); return Astro.redirect(here + '&ok=advance');
+        case 'remove-advance': await removeAdvance(db, Number(data.id)); return Astro.redirect(here + '&ok=removed');
+        case 'mode': await saveMode(db, data.mode); return Astro.redirect(here + '&ok=mode');
+        case 'record': {
+          const current = await loadMode(db);
+          if (current === 'dry_run') throw new StaffAdminError('Recording in Sage is switched off. Nothing was sent.');
+          if (current === 'live' && data.confirm !== LIVE_CONFIRM) throw new StaffAdminError(`To record in the live Sage business, type ${LIVE_CONFIRM} in the box.`);
+          if (!['pay', 'hmrc', 'pension'].includes(data.part)) throw new StaffAdminError('Unknown payment.');
+          outcome = await recordInSage(db, sage(current), month, data.part as 'pay' | 'hmrc' | 'pension', { date: data.date, amount: data.amount }, by);
+          break;
+        }
+      }
+    } catch (e: any) {
+      if (e instanceof StaffAdminError) error = e.message;
+      else if (/Sage|NO_SAGE/i.test(e?.message || '')) error = `Sage could not be reached, so nothing was recorded: ${e.message}`;
+      else throw e;
+    }
+  }
+
+  if (canPay) {
+    plan = await monthPlan(db, month);
+    headings = await loadHeadings(db);
+    mode = await loadMode(db);
+    if (params.get('check') === '1') {
+      try {
+        inSage = await checkMonthInSage(db, sage(mode === 'test' ? 'test' : 'live').reader, month);
+      } catch (e: any) {
+        sageError = e?.message === 'NO_SAGE_CONNECTION' || e?.message === 'NO_SAGE_TEST_CONNECTION' ? 'Sage is not connected.' : `Sage could not be read: ${e?.message || e}`;
+      }
+    }
+  }
+} catch (e: any) {
+  if (/no such table/i.test(e?.message || '')) notReady = true;
+  else throw e;
+}
+
+const ok = ({
+  figures: 'Figures saved.', advance: 'Advance noted.', removed: 'Advance removed.', mode: 'Setting changed.',
+} as Record<string, string>)[params.get('ok') || ''] || '';
+const long = monthLabel(month, 'long');
+const { to: monthEnd } = monthBounds(month);
+const payDate = today > monthEnd ? monthEnd : today;
+const pounds = (pence: number | undefined) => (pence ? (pence / 100).toFixed(2) : '');
+const person = (s: { first_name: string; surname: string }) => `${s.first_name} ${s.surname}`.trim();
+const headingOf = (nominal: number | null) => headings.find(h => h.nominal_code === nominal)?.ledger_name ?? (nominal ? String(nominal) : '');
+const modeText: Record<WagesMode, string> = {
+  dry_run: 'Off: this page works everything out but sends nothing to Sage',
+  test: 'Test: payments are recorded in the Sage test business',
+  live: 'Live: payments are recorded in the club\'s Sage accounts',
+};
+const headingGroups = [...new Set(headings.map(h => h.nominal_code))].map(nominal => {
+  const group = headings.filter(h => h.nominal_code === nominal);
+  const departments = group.map(h => h.department);
+  return `${departments.length > 1 ? departments.slice(0, -1).join(', ') + ' and ' + departments[departments.length - 1] : departments[0]} under ${group[0].ledger_name} (${nominal})`;
+});
+const anyFigures = !!plan && plan.rows.some(row => row.figure);
+const toRecord = plan ? plan.rows.filter(row => row.toPay > 0 && !row.payment?.sage_id).length + plan.rows.flatMap(row => row.advances).filter(a => !a.sage_id).length : 0;
+const verdictText = { ok: 'Right heading', 'wrong-heading': 'Wrong heading', 'not-wages': 'Not under wages', 'unknown-payee': 'Not matched' } as const;
+// Expenses repaid to staff are not wages: counted, not listed
+const expenses = inSage ? inSage.rows.filter(row => row.verdict === 'not-wages').length : 0;
+const sageRows = inSage ? inSage.rows.filter(row => row.verdict !== 'not-wages') : [];
+const problems = inSage ? inSage.rows.filter(row => row.verdict === 'wrong-heading') : [];
+const unmatched = inSage ? inSage.rows.filter(row => row.verdict === 'unknown-payee') : [];
+---
+
+<AdminLayout title="Wages in Sage">
+  <h1 style="margin-bottom: 1rem;">Staff</h1>
+  <StaffNav active="wages" />
+
+  {notReady && <div class="st-msg st-warn">The wages tables are not in the database yet. Run migrations 071_staff_time.sql and 072_staff_wages.sql, then reload this page.</div>}
+  {!notReady && !canPay && <div class="st-msg st-warn">This page shows what each person is paid, so it is for the Payroll group only (manager, secretary, treasurer).</div>}
+  {ok && <div class="st-msg st-ok">{ok}</div>}
+  {error && <div class="st-msg st-err">{error}</div>}
+
+  {outcome && (
+    <div class={outcome.failed.length ? 'st-msg st-warn' : 'st-msg st-ok'}>
+      {outcome.created.length > 0 && <p><strong>{outcome.created.length} recorded in Sage</strong>: {outcome.created.map(p => `${p.reference} ${money(p.pence)}`).join('; ')}.</p>}
+      {outcome.matched.length > 0 && <p><strong>{outcome.matched.length} already in Sage</strong>, so linked and not entered again: {outcome.matched.map(p => `${p.reference} ${money(p.pence)}`).join('; ')}.</p>}
+      {outcome.failed.length > 0 && <p><strong>{outcome.failed.length} did not go</strong>: {outcome.failed.map(p => `${p.reference} ${money(p.pence)} (${p.error})`).join('; ')}. Press the button again to send only these.</p>}
+      {outcome.skipped.length > 0 && <p>Left alone: {outcome.skipped.map(p => `${p.reference} (${p.why})`).join('; ')}.</p>}
+    </div>
+  )}
+
+  {plan && (
+    <>
+      <section class="st-card">
+        <div class="st-row" style="justify-content: space-between;">
+          <h2 style="margin: 0;">{long}</h2>
+          <div class="st-row">
+            <a class="st-btn st-btn-plain st-btn-sm" href={`/admin/staff/wages?month=${shiftMonth(month, -1)}`}>Earlier</a>
+            <form method="GET" class="st-inline"><input class="st-in" type="month" name="month" value={month}> <button class="st-btn st-btn-sm">Show</button></form>
+            <a class="st-btn st-btn-plain st-btn-sm" href={`/admin/staff/wages?month=${shiftMonth(month, 1)}`}>Later</a>
+          </div>
+        </div>
+        <p class="st-muted" style="margin-top: 0.6rem;">
+          Each person's pay goes under the Sage heading for their department:
+          {' ' + headingGroups.join('; ')}.
+          The payments to HMRC and the pension provider are split between the headings by whose tax and pension they are.
+        </p>
+      </section>
+
+      <section class="st-card">
+        <h2>1. Figures from the payroll report</h2>
+        <p class="st-muted">For each person, from the payroll bureau's report for {long}: the net pay, their part of the payment to HMRC (tax and National Insurance, the employer's included), and their part of the pension payment (theirs and the employer's).</p>
+        {plan.rows.length === 0 ? <p class="st-muted">Nobody on the staff list is on the payroll yet. Add them on the People page.</p> : (
+          <form method="POST">
+            <input type="hidden" name="_action" value="figures">
+            <div class="st-scroll">
+              <table class="st-table" style="max-width: 900px;">
+                <thead><tr><th>Name</th><th>Sage heading</th><th class="num">Net pay (£)</th><th class="num">Tax and NI (£)</th><th class="num">Pension (£)</th></tr></thead>
+                <tbody>
+                  {plan.rows.map(row => (
+                    <tr>
+                      <td>{person(row.staff)}{!row.staff.active ? ' (left)' : ''}</td>
+                      <td>{row.heading ? `${row.heading.ledger_name} (${row.heading.nominal_code})` : <span class="st-flag">No department</span>}</td>
+                      <td class="num"><input class="st-in wg-amount" name={`n_${row.staff.id}`} inputmode="decimal" value={pounds(row.figure?.net_pence)} readonly={!!row.payment}></td>
+                      <td class="num"><input class="st-in wg-amount" name={`t_${row.staff.id}`} inputmode="decimal" value={pounds(row.figure?.tax_pence)} readonly={!!plan!.dues[0].payment}></td>
+                      <td class="num"><input class="st-in wg-amount" name={`p_${row.staff.id}`} inputmode="decimal" value={pounds(row.figure?.pension_pence)} readonly={!!plan!.dues[1].payment}></td>
+                    </tr>
+                  ))}
+                  <tr class="st-total"><td>Total</td><td></td><td class="num">{money(plan.totals.net)}</td><td class="num">{money(plan.totals.tax)}</td><td class="num">{money(plan.totals.pension)}</td></tr>
+                  {plan.byHeading.map(h => (
+                    <tr><td class="st-muted">of which {h.ledger_name}</td><td></td><td class="num">{money(h.net)}</td><td class="num">{money(h.tax)}</td><td class="num">{money(h.pension)}</td></tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <button class="st-btn" style="margin-top: 0.8rem;">Save figures</button>
+          </form>
+        )}
+
+        <details class="st-edit" style="margin-top: 0.9rem;">
+          <summary>Note an advance paid during the month</summary>
+          <form method="POST" class="st-row" style="margin-top: 0.5rem;">
+            <input type="hidden" name="_action" value="advance">
+            <select class="st-in" name="staff_id" required>
+              <option value="">Who</option>
+              {plan.rows.filter(row => !row.payment).map(row => <option value={row.staff.id}>{person(row.staff)}</option>)}
+            </select>
+            <input class="st-in" type="date" name="date" value={today} required>
+            <input class="st-in wg-amount" name="amount" inputmode="decimal" placeholder="£" required>
+            <input class="st-in" name="note" placeholder="Note">
+            <button class="st-btn st-btn-sm">Add</button>
+          </form>
+        </details>
+      </section>
+
+      {(anyFigures || plan.totals.advances > 0) && (
+        <section class="st-card">
+          <h2>2. Payments for {long}</h2>
+          <div class="st-scroll">
+            <table class="st-table">
+              <thead><tr><th>Pay to</th><th>Sage heading</th><th class="num">Net pay</th><th class="num">Advances</th><th class="num">To pay</th><th>Reference</th><th>In Sage</th></tr></thead>
+              <tbody>
+                {plan.rows.filter(row => row.figure || row.advances.length).map(row => (
+                  <>
+                    <tr>
+                      <td>{person(row.staff)}</td>
+                      <td>{row.heading?.ledger_name}</td>
+                      <td class="num">{money(row.figure?.net_pence ?? 0)}</td>
+                      <td class="num">{row.advancePence ? money(row.advancePence) : ''}</td>
+                      <td class="num"><strong>{money(row.toPay)}</strong></td>
+                      <td>{row.reference}</td>
+                      <td>
+                        {row.payment?.sage_id ? <span class="st-pill">{row.payment.matched ? 'Already there, linked' : 'Recorded'} {row.payment.pay_date}</span>
+                          : row.payment ? <span class="st-flag">Being sent</span>
+                          : row.toPay > 0 ? <span class="st-muted">Not yet</span> : ''}
+                      </td>
+                    </tr>
+                    {row.advances.map(advance => (
+                      <tr>
+                        <td class="st-muted" style="padding-left: 1.6rem;">Advance {advance.pay_date}{advance.note ? `: ${advance.note}` : ''}</td>
+                        <td></td><td></td><td class="num">{money(advance.amount_pence)}</td><td></td>
+                        <td>{advance.reference}</td>
+                        <td>
+                          {advance.sage_id ? <span class="st-pill">{advance.matched ? 'Already there, linked' : 'Recorded'}</span> : (
+                            <form method="POST" class="st-inline">
+                              <input type="hidden" name="_action" value="remove-advance"><input type="hidden" name="id" value={advance.id}>
+                              <button class="st-btn st-btn-danger st-btn-sm">Remove</button>
+                            </form>
+                          )}
+                          {advance.error && <span class="st-flag">{advance.error}</span>}
+                        </td>
+                      </tr>
+                    ))}
+                  </>
+                ))}
+                <tr class="st-total"><td>Total</td><td></td><td class="num">{money(plan.totals.net)}</td><td class="num">{plan.totals.advances ? money(plan.totals.advances) : ''}</td><td class="num">{money(plan.totals.toPay)}</td><td></td><td></td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <h3>To HMRC and the pension provider</h3>
+          <table class="st-table" style="max-width: 760px;">
+            <thead><tr><th>Payment</th><th class="num">Amount</th><th>Split</th><th>In Sage</th></tr></thead>
+            <tbody>
+              {plan.dues.map(due => (
+                <tr>
+                  <td>{due.label}</td>
+                  <td class="num">{money(due.payment?.amount_pence ?? due.pence)}</td>
+                  <td>{(due.payment?.lines ?? due.lines).map(line => `${money(line.pence)} ${headingOf(line.nominal_code)}`).join(', ')}</td>
+                  <td>{due.payment?.sage_id ? <span class="st-pill">{due.payment.matched ? 'Already there, linked' : 'Recorded'} {due.payment.pay_date}</span> : due.pence > 0 ? <span class="st-muted">Not yet</span> : ''}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+      )}
+
+      {(anyFigures || plan.totals.advances > 0) && (
+        <section class="st-card">
+          <h2>3. Record in Sage</h2>
+          <p class="st-muted">
+            Do this once the money has left the bank. Each payment goes into Sage as a payment from the current account under its heading, ready to be matched to the bank feed.
+            Sage is read first: anything it already holds for the same person and amount is linked to, not entered again. A month cannot be recorded twice.
+          </p>
+          <p><strong>{modeText[mode]}.</strong></p>
+
+          {mode === 'dry_run' ? <p class="st-muted">Nothing can be sent while this is off.</p> : (
+            <div class="wg-record">
+              <form method="POST" class="st-row" onsubmit={`return confirm('Record the ${long} wages in Sage? This can be done once only.')`}>
+                <input type="hidden" name="_action" value="record"><input type="hidden" name="part" value="pay">
+                <strong class="wg-what">Wages</strong>
+                {plan.payDone && toRecord === 0 ? <span class="st-pill">In Sage. Cannot be recorded twice.</span> : (
+                  <>
+                    <label>Paid on <input class="st-in" type="date" name="date" value={payDate} required></label>
+                    {mode === 'live' && <input class="st-in wg-confirm" name="confirm" placeholder={`Type ${LIVE_CONFIRM}`} autocomplete="off" required>}
+                    <button class="st-btn" disabled={toRecord === 0}>Record {toRecord} payment{toRecord === 1 ? '' : 's'}, {money(plan.rows.reduce((sum, row) => sum + (row.payment?.sage_id ? 0 : row.toPay) + row.advances.filter(a => !a.sage_id).reduce((s, a) => s + a.amount_pence, 0), 0))}</button>
+                  </>
+                )}
+              </form>
+              {plan.dues.map(due => (
+                <form method="POST" class="st-row" onsubmit={`return confirm('Record the ${due.label} payment for ${long} in Sage? This can be done once only.')`}>
+                  <input type="hidden" name="_action" value="record"><input type="hidden" name="part" value={due.kind}>
+                  <strong class="wg-what">{due.label}</strong>
+                  {due.payment?.sage_id ? <span class="st-pill">In Sage. Cannot be recorded twice.</span> : !due.pence ? <span class="st-muted">No figures entered</span> : (
+                    <>
+                      <label>Paid on <input class="st-in" type="date" name="date" required></label>
+                      <label>Amount paid <input class="st-in wg-amount" name="amount" inputmode="decimal" value={pounds(due.pence)}></label>
+                      {mode === 'live' && <input class="st-in wg-confirm" name="confirm" placeholder={`Type ${LIVE_CONFIRM}`} autocomplete="off" required>}
+                      <button class="st-btn">Record</button>
+                    </>
+                  )}
+                </form>
+              ))}
+            </div>
+          )}
+
+          <details class="st-edit" style="margin-top: 0.9rem;">
+            <summary>Change whether this page sends to Sage</summary>
+            <form method="POST" class="st-row" style="margin-top: 0.5rem;">
+              <input type="hidden" name="_action" value="mode">
+              <select class="st-in" name="mode">
+                {(Object.keys(modeText) as WagesMode[]).map(key => <option value={key} selected={key === mode}>{modeText[key]}</option>)}
+              </select>
+              <button class="st-btn st-btn-sm">Save</button>
+            </form>
+          </details>
+        </section>
+      )}
+
+      <section class="st-card" id="sage">
+        <h2>What Sage holds for {long}</h2>
+        <p class="st-muted">Reads the payments dated in {long} from Sage and checks each wage payment against the staff list. Nothing is changed. The HMRC and pension payments made in a month settle the month before.</p>
+        <a class="st-btn st-btn-plain" href={`${here}&check=1#sage`}>{inSage ? 'Read Sage again' : 'Read Sage'}</a>
+        {sageError && <div class="st-msg st-err" style="margin-top: 0.8rem;">{sageError}</div>}
+        {inSage && (
+          <>
+            {sageRows.length === 0 ? <p class="st-muted" style="margin-top: 0.8rem;">Sage holds no wage payments dated in {long}.</p> : (
+              <>
+                <p style="margin-top: 0.8rem;">
+                  {inSage.byHeading.map(h => `${h.ledger_name} ${money(h.pence)}`).join(', ')}.
+                  {problems.length === 0 ? ' Every payment matched to the staff list is under the right heading.' : ` ${problems.length} payment${problems.length > 1 ? 's are' : ' is'} under the wrong heading: change ${problems.length > 1 ? 'them' : 'it'} in Sage.`}
+                  {unmatched.length > 0 && ` ${unmatched.length} under the wages headings ${unmatched.length > 1 ? 'are' : 'is'} not matched to anyone: add the name on their bank payments to their record on the People page.`}
+                  {expenses > 0 && ` ${expenses} other payment${expenses > 1 ? 's' : ''} to staff under other headings (expenses repaid, for example) ${expenses > 1 ? 'are' : 'is'} not listed.`}
+                </p>
+                <div class="st-scroll">
+                  <table class="st-table">
+                    <thead><tr><th>Date</th><th>Bank reference</th><th>Who</th><th class="num">Amount</th><th>Heading in Sage</th><th>Check</th></tr></thead>
+                    <tbody>
+                      {sageRows.map(row => (
+                        <tr>
+                          <td>{row.payment.date}</td>
+                          <td>{row.payment.reference}</td>
+                          <td>{row.staff ? person(row.staff) : row.kind === 'hmrc' ? 'HMRC' : row.kind === 'pension' ? 'Pension' : ''}</td>
+                          <td class="num">{money(row.payment.pence)}</td>
+                          <td>{row.payment.lines.length === 1 ? row.payment.lines[0].ledger_name : row.payment.lines.map(line => `${money(line.pence)} ${line.ledger_name}`).join(', ')}</td>
+                          <td>
+                            <span class={row.verdict === 'ok' ? 'st-pill' : 'st-flag'}>{verdictText[row.verdict]}</span>
+                            {row.note && <span class="st-muted"> {row.note}</span>}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}
+          </>
+        )}
+      </section>
+    </>
+  )}
+</AdminLayout>
+
+<style is:global>
+  .wg-amount { width: 7.5rem; text-align: right; }
+  .wg-amount[readonly] { background: #f3f3f1; color: #555; }
+  .wg-record { display: flex; flex-direction: column; gap: 0.7rem; }
+  .wg-what { min-width: 8.5rem; }
+  .wg-confirm { width: 14rem; }
+</style>
