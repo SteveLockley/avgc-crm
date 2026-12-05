@@ -1,0 +1,241 @@
+---
+// Staff > Hours & payroll: what was worked against the rota, anything that
+// needs a look, corrections, and the hours sheet for the payroll bureau.
+import AdminLayout from '@/layouts/AdminLayout.astro';
+import StaffNav from '@/components/staff/StaffNav.astro';
+import { CAPABILITIES, adminHasCapability } from '@/lib/permissions';
+import {
+  StaffAdminError, addClocking, closePeriod, currentlyIn, editClocking, listPeriods, listStaff, payrollSheet, periodCovering,
+  sheetCsv, timesheet, type PayPeriod, type Sheet, type StaffRecord, type TimeRow,
+} from '@/lib/staff/admin';
+import { addDays, dayLabel, hoursLabel, isDate, ukParts, weekStart } from '@/lib/staff/time';
+
+const db = (Astro.locals.runtime?.env as any)?.DB;
+const by = Astro.locals.user?.email || 'unknown';
+const params = Astro.url.searchParams;
+const today = ukParts(new Date()).date;
+const monday = weekStart(today);
+const from = isDate(params.get('from')) ? params.get('from')! : monday;
+const to = isDate(params.get('to')) && params.get('to')! >= from ? params.get('to')! : addDays(from, 6);
+const here = `/admin/staff/time?from=${from}&to=${to}`;
+
+let error = '';
+let notReady = false;
+let canPay = false;
+let rows: TimeRow[] = [];
+let inNow: Awaited<ReturnType<typeof currentlyIn>> = [];
+let sheet: Sheet | null = null;
+let periods: PayPeriod[] = [];
+let closed: PayPeriod | null = null;
+let people: StaffRecord[] = [];
+
+try {
+  canPay = await adminHasCapability(db, Astro.locals.user?.email, CAPABILITIES.STAFF_PAY);
+
+  // The sheet as a file. Pay is included only for the Payroll group.
+  if (params.get('download') === 'csv') {
+    if (!canPay) return new Response('Only the Payroll group can download the payroll sheet.', { status: 403 });
+    const download = await payrollSheet(db, from, to, { withPay: params.get('pay') === '1' });
+    return new Response(sheetCsv(download, { withPay: params.get('pay') === '1' }), {
+      headers: {
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': `attachment; filename="avgc-hours-${from}-to-${to}.csv"`,
+        'Cache-Control': 'private, no-store',
+      },
+    });
+  }
+
+  if (Astro.request.method === 'POST') {
+    const data = Object.fromEntries((await Astro.request.formData()).entries()) as Record<string, string>;
+    try {
+      switch (data._action) {
+        case 'edit': await editClocking(db, Number(data.id), { date: data.date, in: data.in, out: data.out, note: data.note }, by); return Astro.redirect(here + '&ok=edited');
+        case 'add': await addClocking(db, { staffId: data.staff_id, date: data.date, in: data.in, out: data.out, note: data.note }, by); return Astro.redirect(here + '&ok=added');
+        case 'close':
+          if (!canPay) throw new StaffAdminError('Only the Payroll group can close a pay period.');
+          await closePeriod(db, from, to, by);
+          return Astro.redirect(here + '&ok=closed');
+      }
+    } catch (e) {
+      if (!(e instanceof StaffAdminError)) throw e;
+      error = e.message;
+    }
+  }
+
+  rows = await timesheet(db, from, to);
+  inNow = await currentlyIn(db);
+  sheet = await payrollSheet(db, from, to, { withPay: false });
+  periods = await listPeriods(db);
+  closed = await periodCovering(db, from, to);
+  people = await listStaff(db);
+} catch (e: any) {
+  if (/no such table/i.test(e?.message || '')) notReady = true;
+  else throw e;
+}
+
+const ok = ({ edited: 'Clocking corrected.', added: 'Hours added.', closed: 'Period closed. Its hours are now fixed.' } as Record<string, string>)[params.get('ok') || ''] || '';
+const time = (iso: string | null) => (iso ? ukParts(iso).time : '');
+const firstOfMonth = today.slice(0, 8) + '01';
+const lastMonthEnd = addDays(firstOfMonth, -1);
+const quick = [
+  { label: 'This week', from: monday, to: addDays(monday, 6) },
+  { label: 'Last week', from: addDays(monday, -7), to: addDays(monday, -1) },
+  { label: 'This month', from: firstOfMonth, to: addDays(addDays(firstOfMonth, 32).slice(0, 8) + '01', -1) },
+  { label: 'Last month', from: lastMonthEnd.slice(0, 8) + '01', to: lastMonthEnd },
+];
+const shown = rows.filter(row => row.entries.length || row.rotaHours || row.holidayDays);
+const flaggedTotal = rows.reduce((sum, row) => sum + row.flagged, 0);
+---
+
+<AdminLayout title="Staff hours">
+  <h1 style="margin-bottom: 1rem;">Staff</h1>
+  <StaffNav active="time" />
+
+  {notReady && <div class="st-msg st-warn">The staff tables are not in the database yet. Run migration 071_staff_time.sql, then reload this page.</div>}
+  {ok && <div class="st-msg st-ok">{ok}</div>}
+  {error && <div class="st-msg st-err">{error}</div>}
+
+  {!notReady && (
+    <section class="st-card">
+      <h2>In now</h2>
+      {inNow.length === 0 ? <p class="st-muted">Nobody is clocked in.</p> : (
+        <div class="st-row">
+          {inNow.map(person => (
+            <span class={person.in_location === 'ok' || person.in_location === 'unchecked' ? 'st-pill' : 'st-pill st-pill-wait'}>
+              {person.first_name} {person.surname}, since {dayLabel(ukParts(person.clock_in_at).date)} {time(person.clock_in_at)}
+            </span>
+          ))}
+        </div>
+      )}
+    </section>
+  )}
+
+  {!notReady && (
+    <section class="st-card">
+      <h2>Hours worked</h2>
+      <form method="GET" class="st-row" style="margin-bottom: 0.75rem;">
+        <label>From <input class="st-in" type="date" name="from" value={from}></label>
+        <label>to <input class="st-in" type="date" name="to" value={to}></label>
+        <button class="st-btn st-btn-sm">Show</button>
+        {quick.map(q => <a class="st-btn st-btn-plain st-btn-sm" href={`/admin/staff/time?from=${q.from}&to=${q.to}`}>{q.label}</a>)}
+      </form>
+      {closed && <div class="st-msg st-warn">Hours for {closed.from_date} to {closed.to_date} went to payroll on {closed.sent_at.slice(0, 10)} ({closed.sent_by}). They can no longer be changed.</div>}
+      {flaggedTotal > 0 && <p class="st-muted">{flaggedTotal} clocking{flaggedTotal > 1 ? 's need' : ' needs'} a look before these hours go to payroll.</p>}
+
+      {shown.length === 0 ? <p class="st-muted">Nothing clocked or on the rota between these dates.</p> : (
+        <div class="st-scroll">
+          <table class="st-table">
+            <thead><tr><th>Day</th><th>In</th><th>Out</th><th class="num">Worked</th><th>Rota</th><th>To check</th><th></th></tr></thead>
+            <tbody>
+              {shown.map(row => (
+                <>
+                  <tr class="st-dept">
+                    <td colspan="3">{row.staff.first_name} {row.staff.surname}{row.staff.employment !== 'payroll' ? ' (self-employed)' : ''}</td>
+                    <td class="num">{hoursLabel(row.workedHours)}</td>
+                    <td colspan="3">Rota {hoursLabel(row.rotaHours)}{row.holidayDays ? `, ${row.holidayDays} day${row.holidayDays > 1 ? 's' : ''} holiday` : ''}</td>
+                  </tr>
+                  {row.entries.map(entry => (
+                    <tr>
+                      <td>{dayLabel(entry.date)}</td>
+                      <td>{time(entry.clock_in_at)}</td>
+                      <td>{time(entry.clock_out_at)}</td>
+                      <td class="num">{entry.clock_out_at ? hoursLabel(entry.hours) : ''}</td>
+                      <td>{entry.shift_starts_at ? `${time(entry.shift_starts_at)} to ${time(entry.shift_ends_at)}` : <span class="st-muted">Not on rota</span>}</td>
+                      <td>
+                        {entry.flags.map(flag => <span class="st-flag">{flag}</span>)}
+                        {entry.edited_by && <span class="st-muted">Changed by {entry.edited_by}{entry.note ? `: ${entry.note}` : ''}</span>}
+                      </td>
+                      <td>
+                        {!closed && (
+                          <details class="st-edit">
+                            <summary>Correct</summary>
+                            <form method="POST" class="st-row" style="margin-top: 0.4rem;">
+                              <input type="hidden" name="_action" value="edit"><input type="hidden" name="id" value={entry.id}>
+                              <input class="st-in" type="date" name="date" value={entry.date} required>
+                              <input class="st-in" type="time" name="in" value={time(entry.clock_in_at)} required>
+                              <input class="st-in" type="time" name="out" value={time(entry.clock_out_at)}>
+                              <input class="st-in" name="note" placeholder="Reason" value={entry.note || ''}>
+                              <button class="st-btn st-btn-sm">Save</button>
+                            </form>
+                          </details>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {!closed && people.length > 0 && (
+        <details class="st-edit" style="margin-top: 0.9rem;">
+          <summary>Add hours for someone who did not clock in</summary>
+          <form method="POST" class="st-row" style="margin-top: 0.5rem;">
+            <input type="hidden" name="_action" value="add">
+            <select class="st-in" name="staff_id" required>
+              <option value="">Who</option>
+              {people.map(person => <option value={person.id}>{person.first_name} {person.surname}</option>)}
+            </select>
+            <input class="st-in" type="date" name="date" value={from} required>
+            <input class="st-in" type="time" name="in" required>
+            <input class="st-in" type="time" name="out" required>
+            <input class="st-in" name="note" placeholder="Reason">
+            <button class="st-btn st-btn-sm">Add</button>
+          </form>
+        </details>
+      )}
+    </section>
+  )}
+
+  {sheet && (
+    <section class="st-card">
+      <h2>Payroll sheet for {from} to {to}</h2>
+      <p class="st-muted">Hours and holidays for everyone on the payroll, for the payroll bureau. Self-employed people are not on it.</p>
+      {sheet.problems.map(problem => <div class="st-msg st-warn">{problem}</div>)}
+      {sheet.lines.length === 0 ? <p class="st-muted">No hours for payroll staff between these dates.</p> : (
+        <div class="st-scroll">
+          <table class="st-table" style="max-width: 760px;">
+            <thead><tr><th>Payroll no.</th><th>Name</th><th>Department</th><th class="num">Hours</th><th class="num">Holiday days</th><th>Notes</th></tr></thead>
+            <tbody>
+              {sheet.lines.map(line => (
+                <tr><td>{line.payrollRef}</td><td>{line.name}</td><td>{line.department}</td><td class="num">{line.hours.toFixed(2)}</td><td class="num">{line.holidayDays || ''}</td><td>{line.notes}</td></tr>
+              ))}
+              <tr class="st-total"><td></td><td>Total</td><td></td><td class="num">{sheet.totalHours.toFixed(2)}</td><td></td><td></td></tr>
+            </tbody>
+          </table>
+        </div>
+      )}
+      {canPay ? (
+        <div class="st-row" style="margin-top: 0.9rem;">
+          <a class="st-btn st-btn-plain" href={`${here}&download=csv`}>Download sheet</a>
+          <a class="st-btn st-btn-plain" href={`${here}&download=csv&pay=1`}>Download with pay rates</a>
+          {!closed && (
+            <form method="POST" class="st-inline" onsubmit="return confirm('Close this pay period? Its hours can no longer be changed, and it cannot be sent to payroll again.')">
+              <input type="hidden" name="_action" value="close">
+              <button class="st-btn">Close period: hours sent to payroll</button>
+            </form>
+          )}
+        </div>
+      ) : <p class="st-muted">Downloading the sheet and closing a pay period are for the Payroll group (manager, secretary, treasurer).</p>}
+
+      {periods.length > 0 && (
+        <>
+          <h3>Periods already sent</h3>
+          <table class="st-table" style="max-width: 640px;">
+            <thead><tr><th>Period</th><th class="num">Hours</th><th>Closed</th><th>By</th></tr></thead>
+            <tbody>
+              {periods.map(period => (
+                <tr>
+                  <td><a href={`/admin/staff/time?from=${period.from_date}&to=${period.to_date}`}>{period.from_date} to {period.to_date}</a></td>
+                  <td class="num">{period.total_hours?.toFixed(2)}</td><td>{period.sent_at.slice(0, 10)}</td><td>{period.sent_by}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      )}
+    </section>
+  )}
+</AdminLayout>

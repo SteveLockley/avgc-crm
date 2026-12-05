@@ -10,6 +10,7 @@ export const CAPABILITIES = {
   DOCUMENTS_VIEW_ALL: 'documents.view_all',
   FINANCE_INCOME_EXPENDITURE: 'finance.income_expenditure',
   ACCOUNT_CREDENTIALS: 'accounts.credentials',
+  STAFF_PAY: 'staff.pay',
 } as const;
 
 export type Capability = typeof CAPABILITIES[keyof typeof CAPABILITIES];
@@ -19,10 +20,12 @@ export const CAPABILITY_LABELS: Record<string, string> = {
   'documents.view_all': 'View all member documents (including unpublished)',
   'finance.income_expenditure': 'View Income & Expenditure (Cash Based) reports',
   'accounts.credentials': 'See and change login details for the club\'s online accounts',
+  'staff.pay': 'See and change staff pay rates and prepare the payroll hours sheet',
 };
 
 export const COMMITTEE_GROUP_KEY = 'committee';
 export const ACCOUNT_CREDENTIALS_GROUP_KEY = 'account_credentials';
+export const PAYROLL_GROUP_KEY = 'payroll';
 
 export interface PermissionGroup {
   id: number;

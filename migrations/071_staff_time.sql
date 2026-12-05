@@ -5,13 +5,48 @@ CREATE TABLE IF NOT EXISTS staff (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     first_name TEXT NOT NULL,
     surname TEXT NOT NULL DEFAULT '',
-    email TEXT NOT NULL,                 -- stored lower-case; sign-in codes go here
-    role TEXT,                           -- e.g. Bar Staff, Chef
+    email TEXT,                          -- stored lower-case; sign-in codes go here. Only needed to use the phone app
+    department TEXT,                     -- Bar | Kitchen | Greens | Cleaning | Office
+    role TEXT,                           -- e.g. Bar Supervisor, Chef
+    employment TEXT NOT NULL DEFAULT 'payroll',   -- 'payroll' (paid through the payroll bureau) | 'self-employed' (invoices the club)
+    payroll_ref TEXT,                    -- the bureau's employee number
+    contracted_hours REAL,               -- per week
+    holiday_days REAL,                   -- entitlement per holiday year
+    start_date TEXT,
+    leave_date TEXT,
+    notes TEXT,
     active INTEGER NOT NULL DEFAULT 1,
     calendar_token TEXT NOT NULL,        -- secret in this person's calendar links
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_staff_email ON staff(email);
+
+-- Pay, kept apart from the staff record and dated, so a rate change in April
+-- does not rewrite what earlier hours cost. Read only by the Payroll group.
+CREATE TABLE IF NOT EXISTS staff_pay_rates (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    staff_id INTEGER NOT NULL REFERENCES staff(id) ON DELETE CASCADE,
+    effective_from TEXT NOT NULL,        -- YYYY-MM-DD
+    pay_basis TEXT NOT NULL,             -- 'hourly' | 'salaried'
+    hourly_rate REAL,
+    annual_salary REAL,
+    set_by TEXT,
+    set_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_staff_pay_rates ON staff_pay_rates(staff_id, effective_from);
+
+-- A pay period whose hours have gone to the payroll bureau. Once a period is
+-- here its clockings can no longer be edited, and it cannot be sent again.
+CREATE TABLE IF NOT EXISTS staff_pay_periods (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    from_date TEXT NOT NULL,             -- YYYY-MM-DD, inclusive
+    to_date TEXT NOT NULL,               -- YYYY-MM-DD, inclusive
+    sent_at TEXT NOT NULL,
+    sent_by TEXT NOT NULL,
+    total_hours REAL,
+    sheet TEXT                           -- the sheet as sent (CSV), for the record
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_staff_pay_periods_from ON staff_pay_periods(from_date);
 
 -- One phone per person. The first phone a person signs in on is accepted; any
 -- other waits for a manager, so a sign-in code passed to a colleague is no use.
@@ -86,3 +121,24 @@ CREATE TABLE IF NOT EXISTS staff_sites (
     lng REAL NOT NULL,
     radius_m INTEGER NOT NULL DEFAULT 150
 );
+
+-- Who may see pay rates and prepare the payroll sheet: the manager, secretary
+-- and treasurer. These are Cloudflare Access sign-in addresses.
+INSERT OR IGNORE INTO permission_groups (key, name, description, mail_group)
+VALUES (
+  'payroll',
+  'Payroll',
+  'Can see and change staff pay rates and prepare the hours sheet for the payroll bureau. Everyone else sees staff, rotas and hours, but not pay.',
+  NULL
+);
+
+INSERT OR IGNORE INTO permission_group_capabilities (group_id, capability)
+SELECT id, 'staff.pay' FROM permission_groups WHERE key = 'payroll';
+
+INSERT OR IGNORE INTO admin_permission_groups (email, group_id, added_by)
+SELECT e.email, g.id, 'migration 071'
+  FROM permission_groups g,
+       (SELECT 'manager@alnmouthvillage.golf' AS email
+         UNION ALL SELECT 'secretary@alnmouthvillage.golf'
+         UNION ALL SELECT 'treasurer@alnmouthvillage.golf') e
+ WHERE g.key = 'payroll';

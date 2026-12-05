@@ -1,8 +1,6 @@
 // The staff clock-in app: sign-in, the one-phone rule, clocking rules, calendar files.
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import Database from 'better-sqlite3';
-import * as fs from 'fs';
-import * as path from 'path';
 
 const sent: { to: string; subject: string; html: string }[] = [];
 let emailWorks = true;
@@ -15,6 +13,7 @@ vi.mock('../src/lib/email', () => ({
 }));
 
 import { fakeD1 } from './helpers/fake-d1';
+import { staffDatabase } from './helpers/staff-db';
 import { checkDevice, decideDevice, deviceLabel, requestCode, signOutDevice, verifyCode, STAFF_DEVICE_COOKIE } from '../src/lib/staff/auth';
 import { ClockError, checkLocation, clockIn, clockOut, distanceMetres, staffState, stayingLater } from '../src/lib/staff/clock';
 import { shiftsCalendar } from '../src/lib/staff/ics';
@@ -30,8 +29,7 @@ const at = (iso: string) => new Date(iso);
 beforeEach(() => {
   sent.length = 0;
   emailWorks = true;
-  raw = new Database(':memory:');
-  raw.exec(fs.readFileSync(path.join(__dirname, '..', 'migrations', '071_staff_time.sql'), 'utf8'));
+  raw = staffDatabase();
   raw.exec(`
     INSERT INTO staff (first_name, surname, email, role, calendar_token) VALUES
       ('Jess', 'Jones', 'jess@example.org', 'Bar Staff', '${'a'.repeat(32)}'),
