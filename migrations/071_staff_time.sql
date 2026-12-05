@@ -38,10 +38,13 @@ CREATE TABLE IF NOT EXISTS staff_pay_rates (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_staff_pay_rates ON staff_pay_rates(staff_id, effective_from);
 
--- A pay period whose hours have gone to the payroll bureau. Once a period is
--- here its clockings can no longer be edited, and it cannot be sent again.
+-- A pay month whose hours have gone to the payroll bureau. Staff are paid
+-- before the month ends, so its hours run from the day after the last month's
+-- cut-off to this month's. Once a period is here its clockings can no longer
+-- be edited, and the month cannot be sent again.
 CREATE TABLE IF NOT EXISTS staff_pay_periods (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    pay_month TEXT NOT NULL,             -- YYYY-MM: the month the pay is for
     from_date TEXT NOT NULL,             -- YYYY-MM-DD, inclusive
     to_date TEXT NOT NULL,               -- YYYY-MM-DD, inclusive
     sent_at TEXT NOT NULL,
@@ -50,6 +53,19 @@ CREATE TABLE IF NOT EXISTS staff_pay_periods (
     sheet TEXT                           -- the sheet as sent (CSV), for the record
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_staff_pay_periods_from ON staff_pay_periods(from_date);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_staff_pay_periods_month ON staff_pay_periods(pay_month);
+
+-- Holiday pay to add to a person's pay for a month, as an amount: the figure
+-- the manager gives the payroll bureau alongside the hours. Whole pence.
+CREATE TABLE IF NOT EXISTS staff_holiday_pay (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    pay_month TEXT NOT NULL,             -- YYYY-MM
+    staff_id INTEGER NOT NULL REFERENCES staff(id) ON DELETE CASCADE,
+    pence INTEGER NOT NULL,
+    entered_by TEXT,
+    entered_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_staff_holiday_pay ON staff_holiday_pay(pay_month, staff_id);
 
 -- One phone per person. The first phone a person signs in on is accepted; any
 -- other waits for a manager, so a sign-in code passed to a colleague is no use.

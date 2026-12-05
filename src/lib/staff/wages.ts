@@ -16,7 +16,7 @@
 
 import { createSageClient, type SageRole } from '../sage';
 import { StaffAdminError, listStaff, type StaffRecord } from './admin';
-import { addDays, isDate } from './time';
+import { addDays, isDate, isMonth, monthBounds, monthLabel, shiftMonth } from './time';
 
 export const BANK_NOMINAL = 1200;             // the current account the transfers leave from
 export const PAYMENT_METHOD = 'CREDIT_DEBIT'; // as the entries keyed by hand carry
@@ -53,27 +53,7 @@ export const pounds = (pence: number) => (pence / 100).toFixed(2);
 export const money = (pence: number) =>
   '£' + (pence / 100).toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-export const isMonth = (value: unknown): value is string =>
-  typeof value === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(value);
-
-export function monthBounds(month: string): { from: string; to: string } {
-  const [year, m] = month.split('-').map(Number);
-  const last = new Date(Date.UTC(year, m, 0)).getUTCDate();
-  return { from: `${month}-01`, to: `${month}-${String(last).padStart(2, '0')}` };
-}
-
-export function shiftMonth(month: string, by: number): string {
-  const [year, m] = month.split('-').map(Number);
-  return new Date(Date.UTC(year, m - 1 + by, 1)).toISOString().slice(0, 7);
-}
-
-/** "Nov 26" */
-export function monthLabel(month: string, style: 'short' | 'long' = 'short'): string {
-  const date = new Date(`${month}-01T12:00:00Z`);
-  return style === 'long'
-    ? date.toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' })
-    : `${date.toLocaleDateString('en-GB', { month: 'short', timeZone: 'UTC' })} ${month.slice(2, 4)}`;
-}
+export { isMonth, monthBounds, monthLabel, shiftMonth };
 
 /** Share a total between headings in proportion to their weights, to the penny (largest remainders get the odd pence). */
 export function splitProRata(total: number, weights: { nominal_code: number; pence: number }[]): Line[] {
