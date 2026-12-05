@@ -1,0 +1,17 @@
+{
+  "name": "AVGC Staff",
+  "short_name": "AVGC Staff",
+  "description": "Clock in and out, and see your shifts, at Alnmouth Village Golf Club.",
+  "id": "/staff",
+  "start_url": "/staff",
+  "scope": "/staff",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#ffffff",
+  "theme_color": "#1a4d2e",
+  "icons": [
+    { "src": "/staff/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/staff/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/staff/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
