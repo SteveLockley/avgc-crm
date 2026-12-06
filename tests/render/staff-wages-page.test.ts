@@ -7,7 +7,9 @@ import People from '../../src/pages/admin/staff/index.astro';
 import { fakeD1 } from '../helpers/fake-d1';
 import { staffDatabase } from '../helpers/staff-db';
 import { fakeSage, sagePayment } from '../helpers/fake-sage';
+import { ALAN, HOLLY, statementItems } from '../helpers/fake-statement';
 import { saveStaff } from '../../src/lib/staff/admin';
+import { parseWagesStatement, reviewStatement } from '../../src/lib/staff/statement';
 
 const MANAGER = 'manager@alnmouthvillage.golf';     // in the Payroll group
 const OTHER = 'steve.lockley@alnmouthvillage.golf';  // a CRM admin who is not
@@ -120,6 +122,86 @@ describe('Wages in Sage', () => {
     expect(read.text).toContain('Should be under Club house Wages');
     expect(read.text).toContain('1 other payment to staff under other headings');
     expect(read.text).not.toContain('Office Supplies');
+  });
+});
+
+describe('Wages in Sage: the bureau\'s wages statement', () => {
+  // The page is handed the text of the PDF in place of reading the file
+  let items = statementItems({ people: [HOLLY, ALAN] });
+  async function upload(email = MANAGER, path = '/admin/staff/wages?month=2026-11', bytes = '%PDF-1.4 made up') {
+    const container = await AstroContainer.create();
+    const body = new FormData();
+    body.set('_action', 'statement');
+    if (bytes) body.set('file', new File([bytes], 'Wages Statement.pdf', { type: 'application/pdf' }));
+    const response = await container.renderToResponse(Wages, {
+      request: new Request(`http://localhost${path}`, { method: 'POST', body }),
+      locals: { runtime: { env: { DB: db } }, user: { email, name: 'T', role: 'admin' }, sageWages: () => sage, pdfItems: async () => items },
+    });
+    return { status: response.status, text: (await response.text()).replace(/&#39;/g, "'") };
+  }
+  const reviewJson = async () => JSON.stringify(await reviewStatement(db, parseWagesStatement(items)));
+
+  it('shows what it read before anything is saved', async () => {
+    const read = await upload();
+    expect(read.status).toBe(200);
+    expect(read.text).toContain('Wages statement for pay on Friday 27 November 2026');
+    expect(read.text).toContain('2 people on it');
+    expect(read.text).toContain('MISS HOLLY BAKER');
+    expect(read.text).toContain('40 hours at £12.00');
+    expect(read.text).toContain('-£40.00');                                   // a tax refund larger than the National Insurance
+    expect(read.text).toContain('Use these figures for November 2026');
+    expect(read.text).toMatch(new RegExp(`<option value="${holly}" selected[^>]*>Holly Baker</option>`));
+    expect(read.text).toMatch(new RegExp(`<option value="${adam}" selected[^>]*>Alan Marsh</option>`));
+    expect(read.text).not.toContain('not matched to the staff list');
+    expect(raw.prepare(`SELECT COUNT(*) AS n FROM staff_wage_figures`).get()).toEqual({ n: 0 });
+  });
+
+  it('saves the figures once who is who is confirmed', async () => {
+    const saved = await page(Wages, '/admin/staff/wages?month=2026-11', MANAGER, { _action: 'statement-save', statement: await reviewJson(), who_0: String(holly), who_1: String(adam) });
+    expect(saved.status).toBe(302);
+    expect(saved.location).toBe('/admin/staff/wages?month=2026-11&ok=statement');
+    expect(raw.prepare(`SELECT staff_id, net_pence, tax_pence, pension_pence FROM staff_wage_figures ORDER BY staff_id`).all()).toEqual([
+      { staff_id: holly, net_pence: 54000, tax_pence: -4000, pension_pence: 0 },
+      { staff_id: adam, net_pence: 190000, tax_pence: 78000, pension_pence: 17500 },
+    ]);
+    // The figures show in the form, the refund as a minus, and can be saved again as they stand
+    const shown = await page(Wages, '/admin/staff/wages?month=2026-11&ok=statement', MANAGER);
+    expect(shown.text).toContain('The figures from the wages statement are saved');
+    expect(shown.text).toContain(`name="t_${holly}" inputmode="decimal" value="-40.00"`);
+    const again = await page(Wages, '/admin/staff/wages?month=2026-11', MANAGER, { _action: 'figures', [`n_${holly}`]: '540.00', [`t_${holly}`]: '-40.00', [`p_${holly}`]: '' });
+    expect(again.status).toBe(302);
+  });
+
+  it('asks who someone is when the name is not on the staff list, and keeps the statement on the page', async () => {
+    items = statementItems({ people: [HOLLY, { ...ALAN, name: 'MR ZED ZERO' }] });
+    const read = await upload();
+    expect(read.text).toContain('1 not matched to the staff list');
+    const refused = await page(Wages, '/admin/staff/wages?month=2026-11', MANAGER, { _action: 'statement-save', statement: await reviewJson(), who_0: String(holly), who_1: '' });
+    expect(refused.status).toBe(200);
+    expect(refused.text).toContain('Choose who MR ZED ZERO is on the staff list');
+    expect(refused.text).toContain('Use these figures for November 2026');
+    expect(raw.prepare(`SELECT COUNT(*) AS n FROM staff_wage_figures`).get()).toEqual({ n: 0 });
+    items = statementItems({ people: [HOLLY, ALAN] });
+  });
+
+  it('saves a statement under its own month, whichever month is on the page', async () => {
+    const read = await upload(MANAGER, '/admin/staff/wages?month=2026-09');
+    expect(read.text).toContain('This statement is for November 2026, not September 2026');
+    expect(read.text).toContain('action="/admin/staff/wages?month=2026-11"');
+  });
+
+  it('is refused without a file, with a file that is not a statement, and to anyone outside the Payroll group', async () => {
+    expect((await upload(MANAGER, '/admin/staff/wages?month=2026-11', '')).text).toContain('Choose the wages statement first');
+    const real = items;
+    items = [];
+    expect((await upload()).text).toContain('That is not a Company Wages Statement');
+    items = real;
+    const other = await upload(OTHER);
+    expect(other.text).toContain('for the Payroll group only');
+    expect(other.text).not.toContain('HOLLY BAKER');
+    const sneaked = await page(Wages, '/admin/staff/wages?month=2026-11', OTHER, { _action: 'statement-save', statement: await reviewJson(), who_0: String(holly), who_1: String(adam) });
+    expect(sneaked.status).toBe(200);
+    expect(raw.prepare(`SELECT COUNT(*) AS n FROM staff_wage_figures`).get()).toEqual({ n: 0 });
   });
 });
 

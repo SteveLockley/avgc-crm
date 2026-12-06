@@ -49,3 +49,6 @@ NCC 6 month Report/
 
 # Tests against the club's real figures. They run locally but this repo is public, so never commit them
 tests/private/
+
+# The payroll bureau's wages statements: names and pay. Read by the CRM from an upload, never kept in the repo
+*Wages Statement*.pdf

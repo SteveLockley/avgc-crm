@@ -362,7 +362,8 @@ describe('a backup run', () => {
     const status = await backupStatus(source.db, new Date('2026-12-05T09:00:00Z'));
     expect(status).toMatchObject({ recorded: true, overdue: false });
     expect(status.lastSuccess?.folder).toBe(outcome.name);
-    expect((await backupStatus(source.db, new Date('2026-12-07T09:00:00Z'))).overdue).toBe(true);
+    // The run's finish time is the real clock's, so "two days later" is counted from now
+    expect((await backupStatus(source.db, new Date(Date.now() + 48 * 3_600_000))).overdue).toBe(true);
   });
 
   it('records a failure and clears away the half-written backup', async () => {
