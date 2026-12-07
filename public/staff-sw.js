@@ -1,10 +1,10 @@
 // Service worker for the staff app (/staff). It keeps a copy of the app's
 // screen so the app opens straight away, even with a poor signal at the club.
 // Clocking in and out always goes to the server: nothing under /api is cached.
-const CACHE = 'avgc-staff-v1';
+const CACHE = 'avgc-staff-v2';
 
 self.addEventListener('install', event => {
-  event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(['/staff/crest.png', '/staff/icon-192.png'])).then(() => self.skipWaiting()));
+  event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(['/logo/avgc-mark-square.png', '/staff/icon-192.png'])).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', event => {

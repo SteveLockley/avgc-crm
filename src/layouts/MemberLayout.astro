@@ -72,7 +72,7 @@ const icons: Record<string, string> = {
   <div class="layout">
     <!-- Mobile Header -->
     <header class="mobile-header">
-      <a href="/" class="logo">AVGC Members</a>
+      <a href="/" class="logo"><img src="/logo/avgc-1869-gold.png" alt="AVGC 1869" class="logo-img" width="462" height="176"> Members</a>
       <button class="menu-toggle" aria-label="Toggle menu" onclick="document.body.classList.toggle('sidebar-open')">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="icon-menu">
           <Fragment set:html={icons.menu} />
@@ -87,7 +87,7 @@ const icons: Record<string, string> = {
     <aside class="sidebar">
       <div class="sidebar-header">
         <a href="/" class="logo">
-          <span class="logo-text">AVGC</span>
+          <img src="/logo/avgc-1869-green.png" alt="AVGC 1869, Alnmouth Village Golf Club" class="logo-img logo-img-large" width="462" height="176">
           <span class="logo-subtitle">{areaLabel}</span>
         </a>
       </div>
@@ -249,7 +249,13 @@ const icons: Record<string, string> = {
       text-decoration: none;
       font-weight: 700;
       font-size: 1.1rem;
+      display: flex;
+      align-items: center;
+      gap: 0.6rem;
     }
+
+    .logo-img { display: block; height: 34px; width: auto; }
+    .logo-img-large { height: 64px; margin-bottom: 0.35rem; }
 
     .menu-toggle {
       background: none;

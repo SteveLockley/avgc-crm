@@ -102,11 +102,9 @@ const isAdmin = !!Astro.locals.user;
   <!-- Header -->
   <header class={`header ${isLargeHero ? 'header-transparent' : ''}`} id="header">
     <div class="header-container">
-      <a href="/" class="logo">
-        <div class="logo-text">
-          <span class="logo-name">Alnmouth Village</span>
-          <span class="logo-subtitle">Golf Club · Est. 1869</span>
-        </div>
+      <a href="/" class="logo" aria-label="Alnmouth Village Golf Club, home">
+        <img src="/logo/avgc-1869-green.png" alt="AVGC 1869, Alnmouth Village Golf Club" class="logo-img logo-on-light" width="462" height="176">
+        <img src="/logo/avgc-1869-gold.png" alt="" class="logo-img logo-on-dark" width="462" height="176">
       </a>
 
       <nav class="nav">
@@ -391,8 +389,6 @@ const isAdmin = !!Astro.locals.user;
       border-bottom-color: transparent;
     }
 
-    .header-transparent .logo-name,
-    .header-transparent .logo-subtitle,
     .header-transparent .nav-link {
       color: var(--white);
       text-shadow: 0 1px 3px rgba(0,0,0,0.3);
@@ -427,8 +423,6 @@ const isAdmin = !!Astro.locals.user;
       border-bottom-color: var(--border-light);
     }
 
-    .header.scrolled .logo-name,
-    .header.scrolled .logo-subtitle,
     .header.scrolled .nav-link {
       color: var(--text);
       text-shadow: none;
@@ -463,28 +457,17 @@ const isAdmin = !!Astro.locals.user;
       text-decoration: none;
     }
 
-    .logo-text {
-      display: flex;
-      flex-direction: column;
+    /* The club's logo: dark green on the white header, gold over a hero picture until the page scrolls */
+    .logo-img {
+      display: block;
+      height: calc(var(--header-height) - 26px);
+      width: auto;
     }
-
-    .logo-name {
-      font-family: var(--font-display);
-      font-size: 1.35rem;
-      font-weight: 600;
-      color: var(--primary);
-      line-height: 1.2;
-      letter-spacing: -0.02em;
-      transition: color 0.4s;
-    }
-
-    .logo-subtitle {
-      font-size: 0.7rem;
-      color: var(--text-muted);
-      text-transform: uppercase;
-      letter-spacing: 1.5px;
-      transition: color 0.4s;
-    }
+    .logo-on-dark { display: none; }
+    .header-transparent .logo-on-light { display: none; }
+    .header-transparent .logo-on-dark { display: block; filter: drop-shadow(0 1px 3px rgba(0,0,0,0.45)); }
+    .header-transparent.scrolled .logo-on-light { display: block; }
+    .header-transparent.scrolled .logo-on-dark { display: none; }
 
     /* Desktop Navigation */
     .nav {
