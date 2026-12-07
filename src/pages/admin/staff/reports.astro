@@ -1,0 +1,227 @@
+---
+// Staff > DCS reports: every report the payroll bureau has posted on its
+// portal, fetched once a day into the SharePoint IT site (Payroll/DCS reports)
+// and opened from here, so nobody needs the portal or SharePoint to read them.
+// The list can be narrowed by kind, month, date and words, and sorted by any
+// column. Payroll group only: payslips and wages are in these reports.
+//
+// The reports are the real ones even while practice is on: the portal has no
+// practice copy.
+import AdminLayout from '@/layouts/AdminLayout.astro';
+import StaffNav from '@/components/staff/StaffNav.astro';
+import { staffDatabases } from '@/lib/staff/practice';
+import { CAPABILITIES, adminHasCapability } from '@/lib/permissions';
+import { StaffAdminError } from '@/lib/staff/admin';
+import {
+  DCS_FOLDER, DCS_PER_RUN, clubReportStore, getReport, listReports, loadDcsEmail, loadSyncStatus, openClubPortal, saveDcsEmail, shortTitle, syncDcsReports,
+  type DcsPortal, type DcsReport, type ReportStore, type SyncStatus,
+} from '@/lib/staff/dcs-reports';
+import { monthLabel, ukParts } from '@/lib/staff/time';
+
+const { env, main, practice } = staffDatabases(Astro.locals, Astro.cookies);
+const by = Astro.locals.user?.email || 'unknown';
+const params = Astro.url.searchParams;
+// Under test a stand-in portal and store can be supplied
+const store: ReportStore = (Astro.locals as any).reportStore ?? clubReportStore(env);
+const openPortal: () => Promise<DcsPortal> = (Astro.locals as any).dcsPortal ?? (() => openClubPortal(main, env));
+
+let error = '';
+let notReady = false;
+let canPay = false;
+let reports: DcsReport[] = [];
+let status: SyncStatus | null = null;
+let ran: SyncStatus | null = null;
+let dcsEmail: string | null = null;
+
+try {
+  canPay = await adminHasCapability(main, Astro.locals.user?.email, CAPABILITIES.STAFF_PAY);
+
+  // A report opened from the list: read from SharePoint through the CRM
+  if (params.has('file')) {
+    if (!canPay) return new Response('Only the Payroll group can open the payroll reports.', { status: 403 });
+    const report = await getReport(main, params.get('file')!);
+    const bytes = report?.file_path ? await store.read(report.file_path) : null;
+    if (!report || !bytes) return new Response('That report is not saved in SharePoint yet. Press "Check DCS now" on the DCS reports page.', { status: 404 });
+    const name = report.file_path!.split('/').pop()!;
+    return new Response(bytes, {
+      headers: {
+        'Content-Type': name.endsWith('.pdf') ? 'application/pdf' : 'application/octet-stream',
+        'Content-Disposition': `inline; filename="${name.replace(/[^\x20-\x7e]|"/g, '')}"`,
+        'Cache-Control': 'private, no-store',
+      },
+    });
+  }
+
+  if (Astro.request.method === 'POST') {
+    const data = Object.fromEntries([...(await Astro.request.formData()).entries()].filter(([, v]) => typeof v === 'string')) as Record<string, string>;
+    try {
+      if (!canPay) throw new StaffAdminError('Only the Payroll group can fetch the payroll reports or change how the CRM signs in to DCS.');
+      if (data._action === 'check') ran = await syncDcsReports(main, openPortal, store, { by });
+      else if (data._action === 'email') { await saveDcsEmail(main, data.email); return Astro.redirect('/admin/staff/reports?ok=email'); }
+    } catch (e: any) {
+      if (e instanceof StaffAdminError) error = e.message; else throw e;
+    }
+  }
+
+  if (canPay) [reports, status, dcsEmail] = await Promise.all([listReports(main), loadSyncStatus(main), loadDcsEmail(main)]);
+} catch (e: any) {
+  if (/no such table/i.test(String(e?.message))) notReady = true;
+  else error = String(e?.message || e);
+}
+
+const ok = params.get('ok') === 'email' ? 'Saved. The CRM signs in to DCS with that address from now on.' : '';
+const shown = ran ?? status;
+const when = (iso: string) => { const p = ukParts(iso); return `${p.date.split('-').reverse().join('/')} ${p.time}`; };
+const arrived = (value: string) => `${value.slice(8, 10)}/${value.slice(5, 7)}/${value.slice(0, 4)} ${value.slice(11)}`;
+const types = [...new Set(reports.map(r => r.report_type))].sort();
+const months = [...new Set(reports.map(r => r.pay_month).filter(Boolean) as string[])].sort().reverse();
+const waiting = reports.filter(r => !r.file_path).length;
+---
+
+<AdminLayout title="DCS reports">
+  <h1 style="margin-bottom: 1rem;">Staff</h1>
+  <StaffNav active="reports" practice={practice} />
+
+  {notReady && <div class="st-msg st-warn">The DCS reports table is not in the database yet. Run migration 075_dcs_reports.sql, then reload this page.</div>}
+  {!notReady && !canPay && <div class="st-msg st-warn">These are the payroll bureau's reports, with everyone's pay and payslips in them, so they are for the Payroll group only (manager, secretary, treasurer).</div>}
+  {practice && canPay && <div class="st-msg st-warn">Practice is on, but these are the real reports: the DCS portal has no practice copy.</div>}
+  {ok && <div class="st-msg st-ok">{ok}</div>}
+  {error && <div class="st-msg st-err">{error}</div>}
+
+  {ran && (
+    <div class={ran.error || ran.failed ? 'st-msg st-warn' : 'st-msg st-ok'}>
+      {ran.error
+        ? <p>DCS could not be checked: {ran.error}</p>
+        : <p>{ran.found ? `${ran.found} new ${ran.found === 1 ? 'report' : 'reports'} on the portal` : 'Nothing new on the portal'}; {ran.saved} saved in SharePoint{ran.failed ? `, ${ran.failed} could not be (see the list)` : ''}.</p>}
+      {!ran.error && ran.waiting > 0 && <p>{ran.waiting} still to save: press Check DCS now again, {DCS_PER_RUN} go each time (the daily check does the same).</p>}
+    </div>
+  )}
+
+  {canPay && !notReady && (
+    <>
+      <section class="st-card">
+        <h2>The payroll bureau's reports</h2>
+        <p class="st-muted">
+          Each pay month DCS posts six reports (wages statement, payslips, payment listing, holiday, pension and payroll
+          reconciliation) and a PAYE &amp; NI summary. The CRM checks the DCS portal every evening and keeps a copy of each
+          in SharePoint (IT site, <em>{DCS_FOLDER}</em>, a folder per month). Open them here.
+        </p>
+        <div class="st-row" style="margin-top: 0.6rem;">
+          <form method="POST" class="st-inline">
+            <input type="hidden" name="_action" value="check">
+            <button class="st-btn">Check DCS now</button>
+          </form>
+          <span class="st-muted">
+            {shown
+              ? <>Last checked {when(shown.at)}{shown.by === 'scheduled' ? ' (the daily check)' : ` by ${shown.by}`}: {shown.error ? <span style="color:#a3261e;">it did not work: {shown.error}</span> : 'all well'}.</>
+              : 'Not checked yet.'}
+            {' '}{reports.length} {reports.length === 1 ? 'report' : 'reports'}{waiting ? `, ${waiting} not saved yet` : ''}.
+          </span>
+        </div>
+        <details class="st-edit" style="margin-top: 0.8rem;">
+          <summary>How the CRM signs in to DCS</summary>
+          <p class="st-muted">As <strong>{dcsEmail ?? 'no address yet'}</strong>. The password is kept on the server as a secret, not here; when it changes on DCS, it has to be changed there too.</p>
+          <form method="POST" class="st-form">
+            <input type="hidden" name="_action" value="email">
+            <label>Sign-in address<input type="email" name="email" value={dcsEmail ?? ''} required></label>
+            <div><button class="st-btn st-btn-plain">Save</button></div>
+          </form>
+        </details>
+      </section>
+
+      <section class="st-card">
+        <div class="st-form" id="dcs-filters">
+          <label>Report<select data-filter="type"><option value="">All reports</option>{types.map(type => <option value={type}>{type}</option>)}</select></label>
+          <label>Pay month<select data-filter="month"><option value="">All months</option>{months.map(month => <option value={month}>{monthLabel(month, 'long')}</option>)}</select></label>
+          <label>Arrived from<input type="date" data-filter="from"></label>
+          <label>Arrived to<input type="date" data-filter="to"></label>
+          <label>Words in the title<input type="search" data-filter="words" placeholder="e.g. revision"></label>
+          <div><button type="button" class="st-btn st-btn-plain" id="dcs-clear">Clear</button></div>
+        </div>
+        <p class="st-muted" style="margin: 0.8rem 0 0.4rem;"><span id="dcs-count">{reports.length}</span> shown. Click a column heading to sort by it; click again to reverse.</p>
+        {reports.length === 0
+          ? <p class="st-muted">No reports yet. Press Check DCS now.</p>
+          : (
+            <div class="st-scroll">
+              <table class="st-table" id="dcs-reports">
+                <thead>
+                  <tr>
+                    <th data-sort="arrived" data-dir="desc" style="cursor:pointer;">Arrived ▾</th>
+                    <th data-sort="month" style="cursor:pointer;">Pay month</th>
+                    <th data-sort="type" style="cursor:pointer;">Report</th>
+                    <th data-sort="period" class="num" style="cursor:pointer;">Tax period</th>
+                    <th data-sort="title" style="cursor:pointer;">Document</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {reports.map(report => (
+                    <tr data-arrived={report.arrived_at} data-month={report.pay_month ?? ''} data-type={report.report_type}
+                        data-period={report.tax_period == null ? '' : `${String(report.tax_period).padStart(2, '0')}.${report.revision ?? 0}`}
+                        data-title={report.title.toLowerCase()}>
+                      <td style="white-space: nowrap;">{arrived(report.arrived_at)}</td>
+                      <td style="white-space: nowrap;">{report.pay_month ? monthLabel(report.pay_month, 'long') : ''}</td>
+                      <td>{report.report_type}{report.revision ? <span class="st-flag">Revision {report.revision}</span> : null}</td>
+                      <td class="num">{report.tax_period ?? ''}</td>
+                      <td>{shortTitle(report.title)}</td>
+                      <td style="white-space: nowrap;">
+                        {report.file_path
+                          ? <a class="st-btn st-btn-sm" href={`/admin/staff/reports?file=${encodeURIComponent(report.attach_id)}`} target="_blank" rel="noopener">Open</a>
+                          : <span class="st-pill st-pill-wait" title={report.error ?? ''}>{report.error ? 'Could not save' : 'Not saved yet'}</span>}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+      </section>
+    </>
+  )}
+</AdminLayout>
+
+<script>
+  // Narrow and sort the list in the page: there are a few hundred rows at most
+  const table = document.getElementById('dcs-reports');
+  const body = table?.querySelector('tbody');
+  const filters = [...document.querySelectorAll<HTMLInputElement | HTMLSelectElement>('#dcs-filters [data-filter]')];
+  const count = document.getElementById('dcs-count');
+  const value = (key: string) => filters.find(f => f.dataset.filter === key)?.value.trim().toLowerCase() ?? '';
+
+  function apply() {
+    if (!body) return;
+    const type = value('type'), month = value('month'), from = value('from'), to = value('to');
+    const words = value('words').split(/\s+/).filter(Boolean);
+    let shown = 0;
+    for (const row of [...body.rows]) {
+      const d = row.dataset;
+      const day = (d.arrived ?? '').slice(0, 10);
+      const visible = (!type || d.type?.toLowerCase() === type) && (!month || d.month === month)
+        && (!from || day >= from) && (!to || day <= to) && words.every(word => d.title?.includes(word) || d.type?.toLowerCase().includes(word));
+      row.hidden = !visible;
+      if (visible) shown++;
+    }
+    if (count) count.textContent = String(shown);
+  }
+
+  function sort(th: HTMLElement) {
+    if (!body || !table) return;
+    const key = th.dataset.sort!;
+    const dir = th.dataset.dir === 'asc' ? 'desc' : th.dataset.dir === 'desc' ? 'asc' : (key === 'arrived' || key === 'month' ? 'desc' : 'asc');
+    for (const other of table.querySelectorAll<HTMLElement>('th[data-sort]')) { other.dataset.dir = ''; other.textContent = other.textContent!.replace(/ [▴▾]$/, ''); }
+    th.dataset.dir = dir;
+    th.textContent += dir === 'asc' ? ' ▴' : ' ▾';
+    const rows = [...body.rows];
+    rows.sort((a, b) => {
+      const x = a.dataset[key] ?? '', y = b.dataset[key] ?? '';
+      const order = x === y ? (b.dataset.arrived ?? '').localeCompare(a.dataset.arrived ?? '') : x.localeCompare(y) * (dir === 'asc' ? 1 : -1);
+      // Empty values go last either way
+      return x && !y ? -1 : !x && y ? 1 : order;
+    });
+    body.append(...rows);
+  }
+
+  filters.forEach(f => f.addEventListener('input', apply));
+  document.getElementById('dcs-clear')?.addEventListener('click', () => { filters.forEach(f => (f.value = '')); apply(); });
+  table?.querySelectorAll<HTMLElement>('th[data-sort]').forEach(th => th.addEventListener('click', () => sort(th)));
+</script>
