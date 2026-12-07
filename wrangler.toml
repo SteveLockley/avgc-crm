@@ -8,3 +8,10 @@ pages_build_output_dir = "./dist"
 binding = "DB"
 database_name = "alnmouth-golf-db"
 database_id = "2dabf34e-2dc8-49ec-abb6-a6b1dfc78ac0"
+
+# The practice copy of the staff and wages tables (Staff > Practice). Nothing real.
+# Schema: migrations/practice/000_practice_base.sql, then 071, 072 and 073.
+[[d1_databases]]
+binding = "PRACTICE_DB"
+database_name = "alnmouth-golf-practice"
+database_id = "969bebaa-ab85-4e24-ad29-53359d412340"

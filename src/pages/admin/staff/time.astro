@@ -4,6 +4,7 @@
 // for the payroll bureau.
 import AdminLayout from '@/layouts/AdminLayout.astro';
 import StaffNav from '@/components/staff/StaffNav.astro';
+import { staffDatabases } from '@/lib/staff/practice';
 import { CAPABILITIES, adminHasCapability } from '@/lib/permissions';
 import {
   StaffAdminError, addClocking, closePeriod, currentPayMonth, currentlyIn, editClocking, hoursNumber, listPeriods, listStaff, payMonth,
@@ -12,7 +13,8 @@ import {
 } from '@/lib/staff/admin';
 import { addDays, dayLabel, hoursLabel, isDate, isMonth, longDate, monthLabel, payCutoff, shiftMonth, ukParts, weekStart } from '@/lib/staff/time';
 
-const db = (Astro.locals.runtime?.env as any)?.DB;
+// The practice copy while practice is on; permissions always from the real database
+const { db, main, practice } = staffDatabases(Astro.locals, Astro.cookies);
 const by = Astro.locals.user?.email || 'unknown';
 const params = Astro.url.searchParams;
 const today = ukParts(new Date()).date;
@@ -36,7 +38,7 @@ let people: StaffRecord[] = [];
 let here = '';
 
 try {
-  canPay = await adminHasCapability(db, Astro.locals.user?.email, CAPABILITIES.STAFF_PAY);
+  canPay = await adminHasCapability(main, Astro.locals.user?.email, CAPABILITIES.STAFF_PAY);
   if (month) {
     pay = await payMonth(db, month);
     // A month that has gone to payroll keeps the dates it went with; an open one can have them changed
@@ -119,7 +121,7 @@ const usualDates = !!pay && to === ruleDay;
 
 <AdminLayout title="Staff hours">
   <h1 style="margin-bottom: 1rem;">Staff</h1>
-  <StaffNav active="time" />
+  <StaffNav active="time" practice={practice} />
 
   {notReady && <div class="st-msg st-warn">The staff tables are not in the database yet. Run migration 071_staff_time.sql, then reload this page.</div>}
   {ok && <div class="st-msg st-ok">{ok}</div>}

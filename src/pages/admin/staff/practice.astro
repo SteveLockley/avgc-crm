@@ -1,0 +1,292 @@
+---
+// Staff > Practice: switch the Staff pages and the staff app to a practice
+// copy, make staff from a wages statement, make up shifts, send the month, make
+// up the bureau's statement back, and record the payments in a pretend Sage.
+// Payroll group only. The logic is in src/lib/staff/practice.ts.
+import AdminLayout from '@/layouts/AdminLayout.astro';
+import StaffNav from '@/components/staff/StaffNav.astro';
+import { CAPABILITIES, adminHasCapability } from '@/lib/permissions';
+import { DEPARTMENTS, StaffAdminError, currentPayMonth, listPeriods, listSites, payMonth, type PayPeriod } from '@/lib/staff/admin';
+import {
+  PRACTICE_APP_URL, PRACTICE_COOKIE, createPracticeStaff, parsePracticePeople, practiceCookieOptions, practiceCounts, practiceStaffFrom,
+  pretendStatement, pretendStatementPdf, resetPractice, simulateShifts, staffDatabases, type PracticeCounts, type PracticePerson, type Simulated,
+} from '@/lib/staff/practice';
+import { parseWagesStatement, readPdfItems } from '@/lib/staff/statement';
+import { addDays, longDate, monthLabel, shiftMonth, ukParts, weekStart } from '@/lib/staff/time';
+
+const { db, main, practice, available } = staffDatabases(Astro.locals, Astro.cookies);
+const by = Astro.locals.user?.email || 'unknown';
+const params = Astro.url.searchParams;
+const today = ukParts(new Date()).date;
+const yesterday = addDays(today, -1);
+const COMPANY = 'ALNMOUTH VILLAGE GOLF CLUB LTD';
+
+let canPay = false;
+let error = '';
+let notReady = false;
+let counts: PracticeCounts | null = null;
+let people: PracticePerson[] | null = null;     // read from a statement, waiting for departments
+let peopleYear = today.slice(0, 4);
+let simulated: Simulated | null = null;
+let periods: PayPeriod[] = [];
+let sites: Awaited<ReturnType<typeof listSites>> = [];
+let fill: { month: string; from: string; to: string }[] = [];
+let payTo: string[] = [];   // the last day of each pay period in `fill`
+
+try {
+  canPay = await adminHasCapability(main, Astro.locals.user?.email, CAPABILITIES.STAFF_PAY);
+
+  if (canPay && Astro.request.method === 'POST') {
+    const form = await Astro.request.formData();
+    const data = Object.fromEntries([...form.entries()].filter(([, value]) => typeof value === 'string')) as Record<string, string>;
+    try {
+      if (data._action === 'start') {
+        if (!available) throw new StaffAdminError('The practice database is not connected to this site, so practice cannot start.');
+        Astro.cookies.set(PRACTICE_COOKIE, '1', practiceCookieOptions());
+        return Astro.redirect('/admin/staff/practice?ok=started');
+      }
+      if (data._action === 'leave') {
+        Astro.cookies.delete(PRACTICE_COOKIE, { path: '/' });
+        return Astro.redirect('/admin/staff/practice?ok=left');
+      }
+      if (!practice) throw new StaffAdminError('Start the practice first.');
+      switch (data._action) {
+        case 'reset': await resetPractice(db); return Astro.redirect('/admin/staff/practice?ok=reset');
+        case 'staff-read': {
+          const file = form.get('file') as any;
+          if (!file || typeof file === 'string' || !file.size) throw new StaffAdminError('Choose a wages statement first: the PDF the payroll bureau sends.');
+          if (file.size > 5_000_000) throw new StaffAdminError('That file is too large to be a wages statement.');
+          let items;
+          try { items = await ((Astro.locals as any).pdfItems ?? readPdfItems)(await file.arrayBuffer()); }
+          catch { throw new StaffAdminError('That file could not be read as a PDF.'); }
+          const statement = parseWagesStatement(items);
+          people = practiceStaffFrom(statement);
+          peopleYear = statement.month.slice(0, 4);
+          break;
+        }
+        case 'staff-create': {
+          people = parsePracticePeople(data.people);
+          peopleYear = /^\d{4}$/.test(data.year || '') ? data.year : today.slice(0, 4);
+          const done = await createPracticeStaff(db, people, people.map((_, i) => data[`dept_${i}`] || ''), by, peopleYear);
+          return Astro.redirect(`/admin/staff/practice?ok=staff&added=${done.added}&already=${done.already}`);
+        }
+        case 'simulate': simulated = await simulateShifts(db, data.from, data.to, by); break;
+        case 'pretend': {
+          const statement = await pretendStatement(db, data.month);
+          const bytes = await pretendStatementPdf(statement, COMPANY);
+          return new Response(bytes, {
+            headers: {
+              'Content-Type': 'application/pdf',
+              'Content-Disposition': `attachment; filename="Practice wages statement ${statement.month}.pdf"`,
+              'Cache-Control': 'no-store',
+            },
+          });
+        }
+      }
+    } catch (e: any) {
+      if (e instanceof StaffAdminError) error = e.message;
+      else throw e;
+    }
+  }
+
+  if (canPay && practice) {
+    [counts, periods, sites] = await Promise.all([practiceCounts(db), listPeriods(db), listSites(db)]);
+    // The pay periods that can still be filled: this pay month and the one before, up to yesterday
+    const current = currentPayMonth(today);
+    for (const month of [shiftMonth(current, -1), current]) {
+      const pay = await payMonth(db, month);
+      if (!pay.closed && pay.from <= yesterday) { fill.push({ month, from: pay.from, to: pay.to < yesterday ? pay.to : yesterday }); payTo.push(pay.to); }
+    }
+  }
+} catch (e: any) {
+  if (/no such table/i.test(e?.message || '')) notReady = true;
+  else throw e;
+}
+
+const ok = ({
+  started: 'Practice is on. The Staff pages now show the practice copy.',
+  left: 'Practice is off. The Staff pages show the club\'s real records again.',
+  reset: 'The practice has been cleared: no staff, hours, figures or payments. The club location is kept.',
+  staff: `${params.get('added') || 0} added to the practice staff list${Number(params.get('already')) ? `; ${params.get('already')} were there already` : ''}.`,
+} as Record<string, string>)[params.get('ok') || ''] || '';
+const lastMonday = addDays(weekStart(today), -7);
+const short = (date: string) => longDate(date).replace(/^\S+ /, '').replace(/ \d{4}$/, '');
+const closedMonths = periods.map(p => p.pay_month);
+---
+
+<AdminLayout title="Staff practice">
+  <h1 style="margin-bottom: 1rem;">Staff</h1>
+  <StaffNav active="practice" practice={practice} />
+
+  {!canPay && <div class="st-msg st-warn">The practice shows what each person is paid, so it is for the Payroll group only (manager, secretary, treasurer).</div>}
+  {notReady && <div class="st-msg st-warn">The practice database is missing its tables. Set it up with migrations/practice/000_practice_base.sql, then 071, 072 and 073.</div>}
+  {ok && <div class="st-msg st-ok">{ok}</div>}
+  {error && <div class="st-msg st-err">{error}</div>}
+
+  {canPay && !practice && (
+    <section class="st-card">
+      <h2>Try a whole pay month without touching anything real</h2>
+      <p>
+        Practice switches the Staff pages, and any phone opened at the practice address, to a separate copy of the staff records.
+        In it you can put the staff on from a wages statement, clock in and out on your phone, make up a week or a month of shifts for everyone,
+        send the month to payroll, make up the statement the payroll bureau would send back, read it in, and record the payments in a pretend Sage.
+      </p>
+      <p class="st-muted">Nothing done in practice reaches the club's staff records, the payroll bureau or Sage. Only you see practice: other people using the CRM still see the real pages.</p>
+      {available
+        ? <form method="POST"><input type="hidden" name="_action" value="start"><button class="st-btn">Start practice</button></form>
+        : <div class="st-msg st-warn">The practice database is not connected to this site yet.</div>}
+    </section>
+  )}
+
+  {canPay && practice && counts && (
+    <>
+      <section class="st-card">
+        <h2>The practice so far</h2>
+        <p>
+          {counts.staff} on the staff list, {counts.clockings} clock-ins, {counts.periods} {counts.periods === 1 ? 'month' : 'months'} sent to payroll,
+          figures for {counts.figures} {counts.figures === 1 ? 'person' : 'people'}, {counts.sagePayments} {counts.sagePayments === 1 ? 'payment' : 'payments'} in the pretend Sage.
+        </p>
+        <p class="st-muted">
+          Clock-ins are checked against {sites.length ? sites.map(site => `${site.name} (within ${site.radius_m} m)`).join(', ') : 'nowhere yet'}.
+          Change it on the <a href="/admin/staff#club">People page</a> with "Use where I am now".
+        </p>
+      </section>
+
+      <section class="st-card">
+        <h2>1. Put the staff on from a wages statement</h2>
+        {people ? (
+          <form method="POST">
+            <input type="hidden" name="_action" value="staff-create">
+            <input type="hidden" name="people" value={JSON.stringify(people)}>
+            <input type="hidden" name="year" value={peopleYear}>
+            <p>Choose each person's department: it decides the Sage heading for their pay. Usual hours are the statement's hours spread over the weeks of its pay period.</p>
+            <div class="st-scroll">
+              <table class="st-table">
+                <thead><tr><th>On the statement</th><th>Number</th><th>Name on the staff list</th><th>Pay</th><th class="num">Usual hours a week</th><th>Department</th></tr></thead>
+                <tbody>
+                  {people.map((person, i) => (
+                    <tr>
+                      <td>{person.printed}</td>
+                      <td>{person.number}</td>
+                      <td>{person.first_name} {person.surname}</td>
+                      <td>{person.basis === 'hourly' ? `£${person.rate!.toFixed(2)} an hour` : `£${person.salary!.toLocaleString('en-GB')} a year`}</td>
+                      <td class="num">{person.weeklyHours ?? ''}</td>
+                      <td>
+                        <select class="st-in" name={`dept_${i}`} required>
+                          <option value="">Choose</option>
+                          {DEPARTMENTS.map(d => <option value={d}>{d}</option>)}
+                        </select>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div class="st-row" style="margin-top: 0.8rem;">
+              <button class="st-btn">Put them on the practice staff list</button>
+              <a class="st-btn st-btn-plain" href="/admin/staff/practice">Leave it</a>
+            </div>
+          </form>
+        ) : (
+          <form method="POST" enctype="multipart/form-data" class="st-row">
+            <input type="hidden" name="_action" value="staff-read">
+            <label>A Company Wages Statement from the payroll bureau (PDF) <input class="st-in" type="file" name="file" accept="application/pdf,.pdf" required></label>
+            <button class="st-btn">Read the statement</button>
+            <span class="st-muted">Takes the names, the bureau's numbers, the rates and the hours each person usually works.</span>
+          </form>
+        )}
+      </section>
+
+      <section class="st-card">
+        <h2>2. Put yourself on and clock in on your phone</h2>
+        <ol class="pr-steps">
+          <li>On the <a href="/admin/staff?add=1">People page</a>, add yourself with your mobile number, a department and an hourly rate (from the start of the year).</li>
+          <li>Next to your name press <strong>Send code by WhatsApp</strong>. In practice the code is shown on the page instead of being sent.</li>
+          <li>On your phone open <a href={PRACTICE_APP_URL}>{PRACTICE_APP_URL.replace('https://', '')}</a> (a purple bar says Practice). Sign in with your mobile number and the code.</li>
+          <li>Press <strong>Clock in</strong>, and later <strong>Clock out</strong>. Your clock-ins appear on <a href="/admin/staff/time">Hours &amp; payroll</a>, checked against the practice location.</li>
+          <li>When you have finished, press <strong>Leave practice</strong> at the top of the phone screen.</li>
+        </ol>
+      </section>
+
+      <section class="st-card">
+        <h2>3. Make up shifts for everyone</h2>
+        <p class="st-muted">
+          Rota shifts and clock-ins for everyone paid by the hour: their usual hours a week on their department's usual days, clocked in a few minutes either side, at the club.
+          Anyone with clock-ins of their own in those days, you included, is left alone. Salaried staff need no hours.
+        </p>
+        {simulated && (
+          <div class="st-msg st-ok">
+            {simulated.shifts} shifts made up for {simulated.people} {simulated.people === 1 ? 'person' : 'people'}, {simulated.hours} hours in all.
+            {simulated.skipped.length > 0 && ` Left alone, as they have clock-ins of their own then: ${simulated.skipped.join(', ')}.`}
+          </div>
+        )}
+        <form method="POST" class="st-row">
+          <input type="hidden" name="_action" value="simulate">
+          <label class="pr-label">From <input class="st-in" type="date" name="from" value={lastMonday} max={yesterday} required></label>
+          <label class="pr-label">To <input class="st-in" type="date" name="to" value={addDays(lastMonday, 6)} max={yesterday} required></label>
+          <button class="st-btn">Make up these days</button>
+        </form>
+        {fill.length > 0 && (
+          <div class="st-row" style="margin-top: 0.7rem;">
+            <span class="st-muted">Or a whole pay period:</span>
+            {fill.map(f => (
+              <form method="POST" class="st-inline">
+                <input type="hidden" name="_action" value="simulate"><input type="hidden" name="from" value={f.from}><input type="hidden" name="to" value={f.to}>
+                <button class="st-btn st-btn-plain st-btn-sm">{monthLabel(f.month, 'long')}: {short(f.from)} to {short(f.to)}</button>
+              </form>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section class="st-card">
+        <h2>4. Send the month to payroll</h2>
+        <p>
+          On <a href={fill.length ? `/admin/staff/time?month=${fill[0].month}` : '/admin/staff/time'}>Hours &amp; payroll</a>, check the hours, add any holiday pay, then close the month and open the wages information sheet, as you would for the payroll bureau.
+          A month can be closed once the last day of its pay period is over{fill.length ? `: ${monthLabel(fill[0].month, 'long')} ran from ${short(fill[0].from)} to ${short(payTo[0])}` : ''}.
+        </p>
+      </section>
+
+      <section class="st-card">
+        <h2>5. The statement the payroll bureau would send back</h2>
+        <p class="st-muted">
+          Made up from the sheet sent, in the bureau's layout and marked as practice. The tax, National Insurance and pension are a rough month-by-month reckoning,
+          not the bureau's sums, so they will not match a real statement to the penny.
+        </p>
+        {closedMonths.length === 0 ? <p>No month has been sent to payroll in the practice yet.</p> : (
+          <form method="POST" class="st-row">
+            <input type="hidden" name="_action" value="pretend">
+            <select class="st-in" name="month">{closedMonths.map(m => <option value={m}>{monthLabel(m, 'long')}</option>)}</select>
+            <button class="st-btn">Download the made-up statement</button>
+          </form>
+        )}
+      </section>
+
+      <section class="st-card">
+        <h2>6. Take it in and record it</h2>
+        <ol class="pr-steps">
+          <li>On <a href="/admin/staff/wages">Wages in Sage</a>, choose the made-up statement (or the bureau's real one for the same month) and press <strong>Read the statement</strong>. It is compared with the sheet sent.</li>
+          <li>Press <strong>Use these figures</strong>.</li>
+          <li>Under <strong>3. Record in Sage</strong>, record the wages, then the HMRC and pension payments. They go to the pretend Sage. Pressing again shows that a month cannot be recorded twice.</li>
+          <li>Press <strong>Read Sage</strong> to see the payments as Sage holds them, each checked against its heading.</li>
+        </ol>
+      </section>
+
+      <section class="st-card">
+        <h2>Start again or stop</h2>
+        <div class="st-row">
+          <form method="POST" class="st-inline" onsubmit="return confirm('Clear the practice? Its staff, hours, figures and pretend Sage payments are removed. The club location is kept. Nothing real is touched.')">
+            <input type="hidden" name="_action" value="reset"><button class="st-btn st-btn-danger">Clear the practice</button>
+          </form>
+          <form method="POST" class="st-inline"><input type="hidden" name="_action" value="leave"><button class="st-btn st-btn-plain">Leave practice</button></form>
+        </div>
+      </section>
+    </>
+  )}
+</AdminLayout>
+
+<style is:global>
+  .pr-steps { margin: 0.3rem 0 0; padding-left: 1.3rem; line-height: 1.6; }
+  .pr-steps li { margin-bottom: 0.35rem; }
+  .pr-label { display: flex; flex-direction: column; gap: 0.2rem; font-size: 0.85rem; font-weight: 600; }
+</style>
