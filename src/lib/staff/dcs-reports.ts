@@ -22,8 +22,14 @@ export const DCS_EMAIL_KEY = 'dcs_portal_email';
 export const DCS_STATUS_KEY = 'dcs_reports_last';
 const DCS_LISTED_ALL_KEY = 'dcs_reports_listed_all';
 export const DCS_FOLDER = 'Payroll/DCS reports';
-/** Files saved per run: each is a download and an upload, kept well inside a Worker's subrequest limit. */
-export const DCS_PER_RUN = 40;
+/**
+ * Files saved per run. A run may make about 50 requests outside the CRM (the
+ * Pages limit): signing in and out of DCS takes 4, Microsoft 2, each page of
+ * the list 1, and each file 2 (download and upload). A first run, reading the
+ * whole list, saves fewer; the rest wait for the next run.
+ */
+export const DCS_PER_RUN = 15;
+const REQUEST_BUDGET = 46;
 
 // ---- Reading the portal's pages ----
 
@@ -233,8 +239,10 @@ export async function syncDcsReports(
     // Until the whole list has been read once, read it all (a first run cut short is finished next time)
     const firstRun = !(await db.prepare(`SELECT value FROM app_settings WHERE key = ?`).bind(DCS_LISTED_ALL_KEY).first());
     let readToEnd = false;
-    for (let start = 0, pages = 0; pages < 60; pages++) {
+    let pagesRead = 0;
+    for (let start = 0; pagesRead < 60;) {
       const { docs, total } = await portal.page(start);
+      pagesRead++;
       const fresh = docs.filter(doc => !known.has(doc.attachId));
       if (fresh.length) {
         await db.batch(fresh.map(doc => {
@@ -255,8 +263,9 @@ export async function syncDcsReports(
       await db.prepare(`INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`).bind(DCS_LISTED_ALL_KEY, now.toISOString()).run();
     }
 
+    const room = Math.max(0, Math.floor((REQUEST_BUDGET - 6 - pagesRead) / 2));
     const waiting = ((await db.prepare(`SELECT * FROM dcs_reports WHERE file_path IS NULL ORDER BY arrived_at DESC, attach_id DESC LIMIT ?`)
-      .bind(options.max ?? DCS_PER_RUN).all()).results || []) as DcsReport[];
+      .bind(Math.min(options.max ?? DCS_PER_RUN, room)).all()).results || []) as DcsReport[];
     for (const report of waiting) {
       try {
         const file = await portal.download(report.attach_id);
