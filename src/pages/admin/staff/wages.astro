@@ -1,14 +1,16 @@
 ---
-// Staff > Wages in Sage: the month's figures from the payroll bureau, who is
-// paid what under which Sage heading, a check of what Sage holds, and the
-// once-only recording of the month's payments in Sage. Payroll group only.
+// Staff > Wages in Sage: the month's figures from the payroll bureau (read
+// from its wages statement, or typed), who is paid what under which Sage
+// heading, a check of what Sage holds, and the once-only recording of the
+// month's payments in Sage. Payroll group only.
 import AdminLayout from '@/layouts/AdminLayout.astro';
 import StaffNav from '@/components/staff/StaffNav.astro';
 import { CAPABILITIES, adminHasCapability } from '@/lib/permissions';
-import { StaffAdminError } from '@/lib/staff/admin';
-import { ukParts } from '@/lib/staff/time';
+import { StaffAdminError, type StaffRecord } from '@/lib/staff/admin';
+import { importStatement, parseReview, parseWagesStatement, readPdfItems, reviewStatement, suggestStaff, type Review } from '@/lib/staff/statement';
+import { longDate, ukParts } from '@/lib/staff/time';
 import {
-  LIVE_CONFIRM, addAdvance, checkMonthInSage, isMonth, loadHeadings, loadMode, money, monthBounds, monthLabel, monthPlan,
+  LIVE_CONFIRM, addAdvance, checkMonthInSage, isMonth, loadFigures, loadHeadings, loadMode, money, monthBounds, monthLabel, monthPlan,
   recordInSage, removeAdvance, sageFor, saveFigures, saveMode, shiftMonth,
   type Heading, type Plan, type RecordOutcome, type SageMonth, type WagesMode,
 } from '@/lib/staff/wages';
@@ -32,18 +34,42 @@ let mode: WagesMode = 'dry_run';
 let inSage: SageMonth | null = null;
 let sageError = '';
 let outcome: RecordOutcome | null = null;
+// A wages statement that has been read and is waiting to be checked
+let review: Review | null = null;
+let picked: string[] | null = null;      // who each row was said to be, when the form has come back
+let payroll: StaffRecord[] = [];
+let choices: (number | null)[] = [];
+let cleared: string[] = [];              // people with figures for the month who are not on the statement
 
 try {
   canPay = await adminHasCapability(db, Astro.locals.user?.email, CAPABILITIES.STAFF_PAY);
 
   if (canPay && Astro.request.method === 'POST') {
-    const data = Object.fromEntries((await Astro.request.formData()).entries()) as Record<string, string>;
+    const form = await Astro.request.formData();
+    const data = Object.fromEntries([...form.entries()].filter(([, value]) => typeof value === 'string')) as Record<string, string>;
     try {
       switch (data._action) {
         case 'figures': {
           const ids = [...new Set(Object.keys(data).map(key => /^(?:n|t|p)_(\d+)$/.exec(key)?.[1]).filter(Boolean))] as string[];
           await saveFigures(db, month, ids.map(id => ({ staffId: Number(id), net: data[`n_${id}`], tax: data[`t_${id}`], pension: data[`p_${id}`] })), by);
           return Astro.redirect(here + '&ok=figures');
+        }
+        case 'statement': {
+          const file = form.get('file') as any;
+          if (!file || typeof file === 'string' || !file.size) throw new StaffAdminError('Choose the wages statement first: the PDF the payroll bureau sends.');
+          if (file.size > 5_000_000) throw new StaffAdminError('That file is too large to be a wages statement.');
+          let items;
+          // Under test the text of the PDF can be supplied
+          try { items = await ((Astro.locals as any).pdfItems ?? readPdfItems)(await file.arrayBuffer()); }
+          catch { throw new StaffAdminError('That file could not be read as a PDF.'); }
+          review = await reviewStatement(db, parseWagesStatement(items));
+          break;
+        }
+        case 'statement-save': {
+          review = parseReview(data.statement);
+          picked = review.rows.map((_, i) => data[`who_${i}`] ?? '');
+          await importStatement(db, review, picked, by);
+          return Astro.redirect(`/admin/staff/wages?month=${review.month}&ok=statement`);
         }
         case 'advance': await addAdvance(db, month, { staffId: data.staff_id, date: data.date, amount: data.amount, note: data.note }, by); return Astro.redirect(here + '&ok=advance');
         case 'remove-advance': await removeAdvance(db, Number(data.id)); return Astro.redirect(here + '&ok=removed');
@@ -68,6 +94,13 @@ try {
     plan = await monthPlan(db, month);
     headings = await loadHeadings(db);
     mode = await loadMode(db);
+    if (review) {
+      const suggestion = await suggestStaff(db, review.rows);
+      payroll = suggestion.staff;
+      choices = review.rows.map((_, i) => (picked?.[i] ? Number(picked[i]) : suggestion.suggested[i]));
+      cleared = [...(await loadFigures(db, review.month)).keys()].filter(id => !choices.includes(id))
+        .map(id => payroll.find(s => s.id === id)).filter(Boolean).map(s => `${s!.first_name} ${s!.surname}`.trim());
+    }
     if (params.get('check') === '1') {
       try {
         inSage = await checkMonthInSage(db, sage(mode === 'test' ? 'test' : 'live').reader, month);
@@ -82,7 +115,7 @@ try {
 }
 
 const ok = ({
-  figures: 'Figures saved.', advance: 'Advance noted.', removed: 'Advance removed.', mode: 'Setting changed.',
+  figures: 'Figures saved.', statement: 'The figures from the wages statement are saved. Check them below.', advance: 'Advance noted.', removed: 'Advance removed.', mode: 'Setting changed.',
 } as Record<string, string>)[params.get('ok') || ''] || '';
 const long = monthLabel(month, 'long');
 const { to: monthEnd } = monthBounds(month);
@@ -100,6 +133,9 @@ const headingGroups = [...new Set(headings.map(h => h.nominal_code))].map(nomina
   const departments = group.map(h => h.department);
   return `${departments.length > 1 ? departments.slice(0, -1).join(', ') + ' and ' + departments[departments.length - 1] : departments[0]} under ${group[0].ledger_name} (${nominal})`;
 });
+const reviewLong = review ? monthLabel(review.month, 'long') : '';
+const reviewTotal = (pick: 'net' | 'hmrc' | 'pension') => (review ? review.rows.reduce((sum, row) => sum + row[pick], 0) : 0);
+const unplaced = choices.filter(choice => choice === null).length;
 const anyFigures = !!plan && plan.rows.some(row => row.figure);
 const toRecord = plan ? plan.rows.filter(row => row.toPay > 0 && !row.payment?.sage_id).length + plan.rows.flatMap(row => row.advances).filter(a => !a.sage_id).length : 0;
 const verdictText = { ok: 'Right heading', 'wrong-heading': 'Wrong heading', 'not-wages': 'Not under wages', 'unknown-payee': 'Not matched' } as const;
@@ -114,7 +150,7 @@ const unmatched = inSage ? inSage.rows.filter(row => row.verdict === 'unknown-pa
   <h1 style="margin-bottom: 1rem;">Staff</h1>
   <StaffNav active="wages" />
 
-  {notReady && <div class="st-msg st-warn">The wages tables are not in the database yet. Run migrations 071_staff_time.sql and 072_staff_wages.sql, then reload this page.</div>}
+  {notReady && <div class="st-msg st-warn">The wages tables are not in the database yet. Run migrations 071_staff_time.sql, 072_staff_wages.sql and 073_staff_payroll_numbers.sql, then reload this page.</div>}
   {!notReady && !canPay && <div class="st-msg st-warn">This page shows what each person is paid, so it is for the Payroll group only (manager, secretary, treasurer).</div>}
   {ok && <div class="st-msg st-ok">{ok}</div>}
   {error && <div class="st-msg st-err">{error}</div>}
@@ -126,6 +162,57 @@ const unmatched = inSage ? inSage.rows.filter(row => row.verdict === 'unknown-pa
       {outcome.failed.length > 0 && <p><strong>{outcome.failed.length} did not go</strong>: {outcome.failed.map(p => `${p.reference} ${money(p.pence)} (${p.error})`).join('; ')}. Press the button again to send only these.</p>}
       {outcome.skipped.length > 0 && <p>Left alone: {outcome.skipped.map(p => `${p.reference} (${p.why})`).join('; ')}.</p>}
     </div>
+  )}
+
+  {review && (
+    <section class="st-card" id="statement">
+      <h2>Wages statement for pay on {longDate(review.payDate)}</h2>
+      <p>
+        {review.rows.length} {review.rows.length === 1 ? 'person' : 'people'} on it. Every row adds up, and together they come to the statement's own totals.
+        Nothing is saved yet: check who each person is, then use the figures for {reviewLong}.
+      </p>
+      {review.month !== month && <div class="st-msg st-warn">This statement is for {reviewLong}, not {long}. Its figures will be saved as {reviewLong}.</div>}
+      {unplaced > 0 && <div class="st-msg st-warn">{unplaced} not matched to the staff list. Choose who {unplaced === 1 ? 'that is' : 'they are'}; the choice is remembered for next month.</div>}
+      {review.notes.map(note => <div class="st-msg st-warn">{note}</div>)}
+      {cleared.length > 0 && <div class="st-msg st-warn">{cleared.join(', ')} {cleared.length === 1 ? 'has' : 'have'} figures entered for {reviewLong} but {cleared.length === 1 ? 'is' : 'are'} not on the statement. Those figures will be cleared.</div>}
+      <form method="POST" action={`/admin/staff/wages?month=${review.month}`}>
+        <input type="hidden" name="_action" value="statement-save">
+        <input type="hidden" name="statement" value={JSON.stringify(review)}>
+        <div class="st-scroll">
+          <table class="st-table">
+            <thead><tr><th>Name on the statement</th><th>Number</th><th>On the staff list</th><th>Paid for</th><th class="num">Net pay</th><th class="num">Tax and NI</th><th class="num">Pension</th><th>To check</th></tr></thead>
+            <tbody>
+              {review.rows.map((row, i) => (
+                <tr>
+                  <td>{row.name}</td>
+                  <td>{row.number}</td>
+                  <td>
+                    <select class="st-in" name={`who_${i}`} required>
+                      <option value="">Choose</option>
+                      {payroll.map(s => <option value={s.id} selected={s.id === choices[i]}>{person(s)}{!s.active ? ' (left)' : ''}</option>)}
+                    </select>
+                  </td>
+                  <td>{row.paid}</td>
+                  <td class="num">{money(row.net)}</td>
+                  <td class="num">{money(row.hmrc)}</td>
+                  <td class="num">{money(row.pension)}</td>
+                  <td>{row.notes.map(note => <div class="wg-note">{note}</div>)}</td>
+                </tr>
+              ))}
+              <tr class="st-total"><td>Total</td><td></td><td></td><td></td><td class="num">{money(reviewTotal('net'))}</td><td class="num">{money(reviewTotal('hmrc'))}</td><td class="num">{money(reviewTotal('pension'))}</td><td></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="st-muted" style="margin-top: 0.6rem;">
+          Tax and NI is the person's part of the payment to HMRC: their tax and National Insurance, the employer's National Insurance, and any student loan.
+          It is less than nothing where a tax refund is larger than the rest. Pension is their contribution and the employer's.
+        </p>
+        <div class="st-row" style="margin-top: 0.8rem;">
+          <button class="st-btn">Use these figures for {reviewLong}</button>
+          <a class="st-btn st-btn-plain" href={here}>Leave it</a>
+        </div>
+      </form>
+    </section>
   )}
 
   {plan && (
@@ -148,7 +235,13 @@ const unmatched = inSage ? inSage.rows.filter(row => row.verdict === 'unknown-pa
 
       <section class="st-card">
         <h2>1. Figures from the payroll report</h2>
-        <p class="st-muted">For each person, from the payroll bureau's report for {long}: the net pay, their part of the payment to HMRC (tax and National Insurance, the employer's included), and their part of the pension payment (theirs and the employer's).</p>
+        <p class="st-muted">For each person, from the payroll bureau's wages statement for {long}: the net pay, their part of the payment to HMRC (tax and National Insurance, the employer's included, and any student loan), and their part of the pension payment (theirs and the employer's).</p>
+        <form method="POST" enctype="multipart/form-data" class="st-row wg-upload">
+          <input type="hidden" name="_action" value="statement">
+          <label>The bureau's Company Wages Statement (PDF) <input class="st-in" type="file" name="file" accept="application/pdf,.pdf" required></label>
+          <button class="st-btn">Read the statement</button>
+          <span class="st-muted">You see what it read before anything is saved. Or type the figures in below.</span>
+        </form>
         {plan.rows.length === 0 ? <p class="st-muted">Nobody on the staff list is on the payroll yet. Add them on the People page.</p> : (
           <form method="POST">
             <input type="hidden" name="_action" value="figures">
@@ -356,4 +449,7 @@ const unmatched = inSage ? inSage.rows.filter(row => row.verdict === 'unknown-pa
   .wg-record { display: flex; flex-direction: column; gap: 0.7rem; }
   .wg-what { min-width: 8.5rem; }
   .wg-confirm { width: 14rem; }
+  .wg-upload { margin: 0.8rem 0 1rem; padding: 0.8rem 1rem; background: #f6f6f4; border-radius: 8px; }
+  .wg-note { color: #6b4a00; font-size: 0.85rem; max-width: 22rem; }
+  .wg-upload label { font-weight: 600; font-size: 0.9rem; display: flex; flex-direction: column; gap: 0.3rem; }
 </style>

@@ -37,21 +37,22 @@ export const DUES: Record<'hmrc' | 'pension', { label: string; payee: RegExp; re
 
 // ---- Money and months ----
 
-/** "1,304.16" or "£1304.16" to pence. Blank is nothing. */
-export function toPence(value: unknown, label = 'The amount'): number {
+/** "1,304.16" or "£1304.16" to pence. Blank is nothing. A minus is taken only where an amount can be one (a tax refund). */
+export function toPence(value: unknown, label = 'The amount', signed = false): number {
   const raw = String(value ?? '').replace(/[£,\s]/g, '');
   if (raw === '') return 0;
-  if (!/^\d+(\.\d{1,2})?$/.test(raw)) throw new StaffAdminError(`${label} must be an amount in pounds and pence, such as 1304.16.`);
-  const [pounds, pennies = ''] = raw.split('.');
-  return Number(pounds) * 100 + Number(pennies.padEnd(2, '0'));
+  if (!(signed ? /^-?\d+(\.\d{1,2})?$/ : /^\d+(\.\d{1,2})?$/).test(raw)) throw new StaffAdminError(`${label} must be an amount in pounds and pence, such as 1304.16.`);
+  const [pounds, pennies = ''] = raw.replace('-', '').split('.');
+  return (raw.startsWith('-') ? -1 : 1) * (Number(pounds) * 100 + Number(pennies.padEnd(2, '0')));
 }
 
 /** Pence from a figure Sage sends, which is a string or number in pounds. */
 export const sagePence = (value: unknown) => Math.round(Number(value ?? 0) * 100);
 
 export const pounds = (pence: number) => (pence / 100).toFixed(2);
+/** £1,304.16, and -£63.15 for less than nothing */
 export const money = (pence: number) =>
-  '£' + (pence / 100).toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  (pence < 0 ? '-£' : '£') + (Math.abs(pence) / 100).toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 export { isMonth, monthBounds, monthLabel, shiftMonth };
 
@@ -92,8 +93,8 @@ const headingName = (nominal: number, headings: Heading[]) =>
 type Payee = Pick<StaffRecord, 'id' | 'first_name' | 'surname' | 'bank_names'>;
 
 const squash = (text: string) => text.toUpperCase().replace(/[^A-Z0-9]/g, '');
-const words = (text: string) => text.toUpperCase().split(/[^A-Z]+/).filter(Boolean);
-const TITLES = new Set(['MR', 'MRS', 'MS', 'MISS', 'DR']);
+export const words = (text: string) => text.toUpperCase().split(/[^A-Z]+/).filter(Boolean);
+export const TITLES = new Set(['MR', 'MRS', 'MS', 'MISS', 'DR']);
 
 /** The names a person's payments carry on the bank statement, as entered on their record. */
 export function bankNames(person: Pick<StaffRecord, 'bank_names'>): string[] {
@@ -339,7 +340,7 @@ export async function saveFigures(
     const name = `${person.first_name} ${person.surname}`.trim();
     const figure = {
       net: toPence(entry.net, `Net pay for ${name}`),
-      tax: toPence(entry.tax, `Tax and NI for ${name}`),
+      tax: toPence(entry.tax, `Tax and NI for ${name}`, true),   // less than nothing when a tax refund is more than their National Insurance
       pension: toPence(entry.pension, `Pension for ${name}`),
     };
     const before = existing.get(person.id);
@@ -483,7 +484,10 @@ export async function monthPlan(db: any, month: string): Promise<Plan> {
   };
   const due = (kind: 'hmrc' | 'pension', pick: 'tax' | 'pension'): DuePlan => ({
     kind, label: DUES[kind].label, pence: totals[pick],
-    lines: byHeading.filter(h => h[pick] > 0).map(h => ({ nominal_code: h.nominal_code, pence: h[pick] })),
+    // A heading whose people are owed more tax back than they pay takes none of the payment: the others share it
+    lines: byHeading.some(h => h[pick] < 0)
+      ? splitProRata(totals[pick], byHeading.filter(h => h[pick] > 0).map(h => ({ nominal_code: h.nominal_code, pence: h[pick] })))
+      : byHeading.filter(h => h[pick] > 0).map(h => ({ nominal_code: h.nominal_code, pence: h[pick] })),
     reference: `${DUES[kind].reference} ${monthLabel(month)}`.slice(0, REFERENCE_MAX),
     payment: payments.find(p => p.kind === kind) ?? null,
   });
