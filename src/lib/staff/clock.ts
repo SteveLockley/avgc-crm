@@ -83,6 +83,25 @@ export function checkLocation(sites: Site[], position: Position | null): Locatio
   return { verdict: best!.within ? 'ok' : 'out-of-range', distance: Math.round(best!.distance), accuracy: Math.round(position.accuracy) };
 }
 
+/**
+ * Signing a phone in is only allowed in the region of the club: within a
+ * kilometre of one of its locations (or that location's own distance, if
+ * larger). Unlike clocking, this is refused, not just flagged. As at clocking,
+ * nothing of the position is kept. With no club location set, nothing is checked.
+ */
+export const SIGN_IN_RADIUS_M = 1000;
+export async function signInPlace(db: any, position: Position | null): Promise<{ ok: true } | { ok: false; error: string }> {
+  const list = await sites(db);
+  if (!list.length) return { ok: true };
+  if (!position) {
+    return { ok: false, error: 'To sign in, this phone has to share its location, so we know you are at the club. Allow location for this app in your phone\'s settings, then try again.' };
+  }
+  const check = checkLocation(list.map(site => ({ ...site, radius_m: Math.max(site.radius_m, SIGN_IN_RADIUS_M) })), position);
+  if (check.verdict === 'ok') return { ok: true };
+  const miles = Math.max(1, Math.round((check.distance ?? 0) / 1609));
+  return { ok: false, error: `You can only sign in at the golf club. This phone shows you about ${miles} ${miles === 1 ? 'mile' : 'miles'} away. Try again when you are at the club.` };
+}
+
 async function sites(db: any): Promise<Site[]> {
   return ((await db.prepare(`SELECT id, name, lat, lng, radius_m FROM staff_sites`).all()).results || []) as Site[];
 }

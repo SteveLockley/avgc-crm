@@ -164,7 +164,11 @@ export function startStaffApp(options: { demo: boolean }) {
     signInError('');
     const button = byId<HTMLButtonElement>('email-button');
     button.disabled = true;
-    const reply = await api('request-code', { email });
+    // Signing in only works at the club, so the phone's location goes with it
+    button.textContent = 'Checking you are at the club…';
+    const position = await currentPosition();
+    button.textContent = 'Next';
+    const reply = await api('request-code', { email, position });
     button.disabled = false;
     if (!reply.ok || !reply.data.success) return signInError(reply.data?.error || 'Could not send a code. Please try again.');
     pendingEmail = email;
@@ -184,7 +188,10 @@ export function startStaffApp(options: { demo: boolean }) {
     signInError('');
     const button = byId<HTMLButtonElement>('code-button');
     button.disabled = true;
-    const reply = await api('verify-code', { email: pendingEmail, code: byId<HTMLInputElement>('code').value });
+    button.textContent = 'Checking you are at the club…';
+    const position = await currentPosition();
+    button.textContent = 'Sign in';
+    const reply = await api('verify-code', { email: pendingEmail, code: byId<HTMLInputElement>('code').value, position });
     button.disabled = false;
     if (!reply.ok || !reply.data.success) return signInError(reply.data?.error || 'That code did not work.');
     await refresh();

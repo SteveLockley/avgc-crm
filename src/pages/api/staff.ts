@@ -1,9 +1,12 @@
 /**
  * The staff app's API. POST /api/staff { action, … }
  *
- *   request-code { email }            start signing in: `email` is an email address (a code is emailed)
+ *   request-code { email, position }  start signing in: `email` is an email address (a code is emailed)
  *                                     or a mobile number (the code comes from the manager, by WhatsApp)
- *   verify-code  { email, code }      sign this phone in (or queue it for a manager's approval)
+ *   verify-code  { email, code, position }  sign this phone in (or queue it for a manager's approval)
+ *
+ * Signing in only works in the region of the club (signInPlace): the phone's
+ * position is checked and not kept.
  *   state                             who is signed in, whether they are clocked in, their shifts
  *   clock-in     { position }
  *   clock-out    { position, at?, method? }
@@ -18,7 +21,7 @@ import type { APIContext } from 'astro';
 import {
   STAFF_DEVICE_COOKIE, staffDeviceCookieOptions, checkDevice, randomToken, requestCode, signOutDevice, verifyCode,
 } from '../../lib/staff/auth';
-import { ClockError, clockIn, clockOut, parsePosition, staffState, stayingLater } from '../../lib/staff/clock';
+import { ClockError, clockIn, clockOut, parsePosition, signInPlace, staffState, stayingLater } from '../../lib/staff/clock';
 import { PRACTICE_COOKIE, PRACTICE_DEVICE_COOKIE } from '../../lib/staff/practice';
 
 const json = (body: unknown, status = 200) =>
@@ -42,6 +45,12 @@ export async function POST({ request, locals, cookies }: APIContext) {
   let deviceToken = cookies.get(DEVICE_COOKIE)?.value;
 
   try {
+    // Staff can only sign a phone in at the club
+    if (body?.action === 'request-code' || body?.action === 'verify-code') {
+      const place = await signInPlace(db, parsePosition(body.position));
+      if (!place.ok) return json({ success: false, error: place.error, where: 'away' }, 403);
+    }
+
     switch (body?.action) {
       case 'request-code': {
         // The phone gets its identity before the code is sent, so the code can be tied to it

@@ -388,7 +388,10 @@ describe('staff API', () => {
       delete: (name: string) => { delete values[name]; },
     } as any;
   }
-  const post = async (body: unknown, cookies: any) => {
+  // Signing in is done at the club, unless a test says where the phone is
+  const AT_CLUB = { ...CLUB, accuracy: 15 };
+  const post = async (body: any, cookies: any) => {
+    if (/^(request|verify)-code$/.test(body?.action) && !('position' in body)) body = { ...body, position: AT_CLUB };
     const response = await (POST({
       request: new Request('https://example.org/api/staff', { method: 'POST', body: JSON.stringify(body), headers: { 'User-Agent': 'Mozilla/5.0 (iPhone) Safari' } }),
       locals: { runtime: { env: { DB: db } } },
@@ -430,6 +433,37 @@ describe('staff API', () => {
       expect((await post({ action, position: CLUB }, jar({ [STAFF_DEVICE_COOKIE]: 'f'.repeat(64) }))).status).toBe(401);
     }
     expect(raw.prepare(`SELECT COUNT(*) AS n FROM staff_clockings`).get()).toEqual({ n: 0 });
+  });
+
+  it('only signs a phone in at the club', async () => {
+    // Alnwick, about four miles away
+    const away = { lat: 55.4136, lng: -1.7065, accuracy: 20 };
+    const phone = jar();
+    const refused = await post({ action: 'request-code', email: 'jess@example.org', position: away }, phone);
+    expect(refused).toMatchObject({ status: 403, data: { success: false, error: 'You can only sign in at the golf club. This phone shows you about 4 miles away. Try again when you are at the club.' } });
+    expect(sent).toHaveLength(0);
+    const noLocation = await post({ action: 'request-code', email: 'jess@example.org', position: null }, phone);
+    expect(noLocation.status).toBe(403);
+    expect(noLocation.data.error).toContain('has to share its location');
+
+    // In the car park, or on the far side of the course, is near enough
+    const nearby = { lat: CLUB.lat + 0.006, lng: CLUB.lng, accuracy: 30 };   // about 670 m
+    expect((await post({ action: 'request-code', email: 'jess@example.org', position: nearby }, phone)).status).toBe(200);
+    // The code is checked at the club too: having it is not enough
+    const code = codeFrom();
+    expect((await post({ action: 'verify-code', email: 'jess@example.org', code, position: away }, phone)).status).toBe(403);
+    expect((await post({ action: 'verify-code', email: 'jess@example.org', code, position: nearby }, phone)).data).toEqual({ success: true, status: 'signed-in' });
+
+    // Once signed in, the phone works anywhere (clocking away is flagged for the manager, not refused)
+    const clocked = await post({ action: 'clock-in', position: away }, phone);
+    expect(clocked.data.state.open).toMatchObject({ in_location: 'out-of-range' });
+  });
+
+  it('does not check where the phone is when the club has no location set', async () => {
+    raw.exec(`DELETE FROM staff_sites`);
+    const phone = jar();
+    expect((await post({ action: 'request-code', email: 'jess@example.org', position: null }, phone)).status).toBe(200);
+    expect((await post({ action: 'verify-code', email: 'jess@example.org', code: codeFrom(), position: null }, phone)).data).toEqual({ success: true, status: 'signed-in' });
   });
 
   it('holds a second phone at "waiting for the manager"', async () => {

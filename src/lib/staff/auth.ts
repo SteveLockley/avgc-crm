@@ -182,7 +182,8 @@ export async function issueManagerCode(db: any, staffId: number, now: Date = new
 /** A link that opens WhatsApp with the sign-in message to this person ready to send. */
 export function whatsAppCodeLink(staff: Pick<StaffMember, 'first_name' | 'mobile'>, code: string): string {
   const message = `Hi ${staff.first_name}. To clock in and out at the golf club, open ${STAFF_APP_URL} on your phone and add it to your home screen. `
-    + `Sign in with your mobile number and this code: ${code}. The code works for ${MANAGER_CODE_HOURS / 24} days. Please do not pass it on.`;
+    + `Sign in when you are next at the club (it only works there), with your mobile number and this code: ${code}. `
+    + `The code works for ${MANAGER_CODE_HOURS / 24} days. Please do not pass it on.`;
   return `https://wa.me/${staff.mobile}?text=${encodeURIComponent(message)}`;
 }
 
