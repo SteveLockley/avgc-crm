@@ -2,7 +2,14 @@
 // The staff app: clock in and out, see your shifts. One screen, meant to be
 // added to a phone's home screen. /staff?demo runs it on made-up data.
 // The logic is in src/lib/staff/app.ts; the API is /api/staff.
+import { PRACTICE_COOKIE, practiceCookieOptions } from '../lib/staff/practice';
 const demo = Astro.url.searchParams.has('demo');
+// /staff?practice switches this phone to the practice copy (Staff > Practice in the CRM) until /staff?real
+const canPractise = !demo && !!(Astro.locals as any).runtime?.env?.PRACTICE_DB;
+const params = Astro.url.searchParams;
+if (params.has('real')) Astro.cookies.delete(PRACTICE_COOKIE, { path: '/' });
+else if (canPractise && params.has('practice')) Astro.cookies.set(PRACTICE_COOKIE, '1', practiceCookieOptions());
+const practice = canPractise && !params.has('real') && (params.has('practice') || Astro.cookies.get(PRACTICE_COOKIE)?.value === '1');
 ---
 <!DOCTYPE html>
 <html lang="en-GB">
@@ -30,6 +37,8 @@ const demo = Astro.url.searchParams.has('demo');
     .crest { width: 64px; height: auto; border-radius: 10px; }
     .club { font-size: 13px; color: var(--muted); letter-spacing: 0.02em; }
     .who { font-size: 22px; font-weight: 700; color: var(--green); }
+    .practice { background: #7a2e8c; color: #fff; border-radius: 10px; padding: 8px 12px; font-size: 14px; margin-bottom: 12px; }
+    .practice a { color: #fff; font-weight: 700; }
     .demo { background: #fff6e5; border: 1px solid #f0c36d; color: #6b4a00; border-radius: 10px; padding: 8px 12px; font-size: 14px; margin-bottom: 12px; }
     .view h1 { font-size: 24px; margin: 16px 0 8px; }
     .muted { color: var(--muted); }
@@ -86,6 +95,7 @@ const demo = Astro.url.searchParams.has('demo');
         <div class="who" id="who">Staff</div>
       </div>
     </header>
+    {practice && <div class="practice">Practice. Clock-ins here go to the practice copy, not the club's records. <a href="/staff?real">Leave practice</a></div>}
     <div class="demo" id="demo-banner" hidden>Demonstration. Nothing is saved and no code is sent. Type anything to sign in, then any six digits as the code.</div>
 
     <section class="view" id="view-loading"><div class="spinner" role="status" aria-label="Loading"></div></section>

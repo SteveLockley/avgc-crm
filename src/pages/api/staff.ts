@@ -19,13 +19,17 @@ import {
   STAFF_DEVICE_COOKIE, staffDeviceCookieOptions, checkDevice, randomToken, requestCode, signOutDevice, verifyCode,
 } from '../../lib/staff/auth';
 import { ClockError, clockIn, clockOut, parsePosition, staffState, stayingLater } from '../../lib/staff/clock';
+import { PRACTICE_COOKIE, PRACTICE_DEVICE_COOKIE } from '../../lib/staff/practice';
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
 
 export async function POST({ request, locals, cookies }: APIContext) {
   const env = (locals as any).runtime?.env;
-  const db = env?.DB;
+  // A phone opened as /staff?practice works on the practice copy (Staff > Practice), with its own sign-in
+  const practice = !!env?.PRACTICE_DB && cookies.get(PRACTICE_COOKIE)?.value === '1';
+  const db = practice ? env.PRACTICE_DB : env?.DB;
+  const DEVICE_COOKIE = practice ? PRACTICE_DEVICE_COOKIE : STAFF_DEVICE_COOKIE;
   if (!db) return json({ error: 'The staff app is not available just now. Please try again later.' }, 500);
 
   let body: any;
@@ -35,7 +39,7 @@ export async function POST({ request, locals, cookies }: APIContext) {
     return json({ error: 'Invalid request' }, 400);
   }
 
-  let deviceToken = cookies.get(STAFF_DEVICE_COOKIE)?.value;
+  let deviceToken = cookies.get(DEVICE_COOKIE)?.value;
 
   try {
     switch (body?.action) {
@@ -43,7 +47,7 @@ export async function POST({ request, locals, cookies }: APIContext) {
         // The phone gets its identity before the code is sent, so the code can be tied to it
         if (!deviceToken || !/^[0-9a-f]{64}$/.test(deviceToken)) {
           deviceToken = randomToken();
-          cookies.set(STAFF_DEVICE_COOKIE, deviceToken, staffDeviceCookieOptions());
+          cookies.set(DEVICE_COOKIE, deviceToken, staffDeviceCookieOptions());
         }
         const result = await requestCode(db, env, String(body.email || ''), deviceToken);
         return json(result, result.success ? 200 : 400);
@@ -52,13 +56,13 @@ export async function POST({ request, locals, cookies }: APIContext) {
       case 'verify-code': {
         if (!deviceToken) return json({ success: false, error: 'Ask for a code on this phone first.' }, 400);
         const result = await verifyCode(db, String(body.email || ''), String(body.code || ''), deviceToken, request.headers.get('User-Agent'));
-        if (result.success) cookies.set(STAFF_DEVICE_COOKIE, deviceToken, staffDeviceCookieOptions());   // keep it for another year
+        if (result.success) cookies.set(DEVICE_COOKIE, deviceToken, staffDeviceCookieOptions());   // keep it for another year
         return json(result, result.success ? 200 : 400);
       }
 
       case 'sign-out': {
         await signOutDevice(db, deviceToken);
-        cookies.delete(STAFF_DEVICE_COOKIE, { path: '/' });
+        cookies.delete(DEVICE_COOKIE, { path: '/' });
         return json({ success: true });
       }
     }

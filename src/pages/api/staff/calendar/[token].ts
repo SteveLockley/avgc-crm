@@ -13,13 +13,15 @@ import { addDays, isDate, ukParts, ukToUtc, weekStart } from '../../../../lib/st
 import type { Shift } from '../../../../lib/staff/clock';
 
 export const GET: APIRoute = async ({ params, url, locals }) => {
-  const db = (locals as any).runtime?.env?.DB;
+  const env = (locals as any).runtime?.env;
   const token = String(params.token || '').replace(/\.ics$/, '');
-  if (!db || !/^[0-9a-f]{32,64}$/.test(token)) return new Response('Not found', { status: 404 });
+  if (!env?.DB || !/^[0-9a-f]{32,64}$/.test(token)) return new Response('Not found', { status: 404 });
 
-  const staff = await db.prepare(
-    `SELECT id, role FROM staff WHERE calendar_token = ? AND active = 1`
-  ).bind(token).first() as { id: number; role: string | null } | null;
+  // The token is the person's own secret: looked up in the club's staff list, then in the practice copy (Staff > Practice)
+  const find = (db: any) => db.prepare(`SELECT id, role FROM staff WHERE calendar_token = ? AND active = 1`).bind(token).first() as Promise<{ id: number; role: string | null } | null>;
+  let db = env.DB;
+  let staff = await find(db);
+  if (!staff && env.PRACTICE_DB) { db = env.PRACTICE_DB; staff = await find(db); }
   if (!staff) return new Response('Not found', { status: 404 });
 
   const week = url.searchParams.get('week');

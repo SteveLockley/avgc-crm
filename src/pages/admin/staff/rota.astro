@@ -3,11 +3,13 @@
 // for each day. What is saved here is what each person sees in the phone app.
 import AdminLayout from '@/layouts/AdminLayout.astro';
 import StaffNav from '@/components/staff/StaffNav.astro';
+import { staffDatabases } from '@/lib/staff/practice';
 import { CAPABILITIES, adminHasCapability } from '@/lib/permissions';
 import { DEPARTMENTS, StaffAdminError, copyWeek, ratesOn, saveWeekRota, weekRota, type PayRate, type RotaEntry, type RotaWeek } from '@/lib/staff/admin';
 import { addDays, dayLabel, hoursLabel, isDate, ukParts, weekStart } from '@/lib/staff/time';
 
-const db = (Astro.locals.runtime?.env as any)?.DB;
+// The practice copy while practice is on; permissions always from the real database
+const { db, main, practice } = staffDatabases(Astro.locals, Astro.cookies);
 const by = Astro.locals.user?.email || 'unknown';
 const asked = Astro.url.searchParams.get('week');
 const monday = weekStart(isDate(asked) ? asked : ukParts(new Date()).date);
@@ -19,7 +21,7 @@ let week: RotaWeek | null = null;
 let rates = new Map<number, PayRate>();
 
 try {
-  canPay = await adminHasCapability(db, Astro.locals.user?.email, CAPABILITIES.STAFF_PAY);
+  canPay = await adminHasCapability(main, Astro.locals.user?.email, CAPABILITIES.STAFF_PAY);
   if (Astro.request.method === 'POST') {
     const data = await Astro.request.formData();
     try {
@@ -68,7 +70,7 @@ const thisWeek = weekStart(ukParts(new Date()).date);
 
 <AdminLayout title="Staff rota">
   <h1 style="margin-bottom: 1rem;">Staff</h1>
-  <StaffNav active="rota" />
+  <StaffNav active="rota" practice={practice} />
 
   {notReady && <div class="st-msg st-warn">The staff tables are not in the database yet. Run migration 071_staff_time.sql, then reload this page.</div>}
   {ok && <div class="st-msg st-ok">{ok}</div>}

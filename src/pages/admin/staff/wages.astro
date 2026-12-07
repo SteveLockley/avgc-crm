@@ -5,6 +5,7 @@
 // month's payments in Sage. Payroll group only.
 import AdminLayout from '@/layouts/AdminLayout.astro';
 import StaffNav from '@/components/staff/StaffNav.astro';
+import { practiceSage, staffDatabases } from '@/lib/staff/practice';
 import { CAPABILITIES, adminHasCapability } from '@/lib/permissions';
 import { StaffAdminError, type StaffRecord } from '@/lib/staff/admin';
 import { importStatement, parseReview, parseWagesStatement, readPdfItems, reviewStatement, suggestStaff, type Review } from '@/lib/staff/statement';
@@ -15,15 +16,15 @@ import {
   type Heading, type Plan, type RecordOutcome, type SageMonth, type WagesMode,
 } from '@/lib/staff/wages';
 
-const env = Astro.locals.runtime?.env as any;
-const db = env?.DB;
+// The practice copy while practice is on; permissions always from the real database
+const { env, db, main, practice } = staffDatabases(Astro.locals, Astro.cookies);
 const by = Astro.locals.user?.email || 'unknown';
 const params = Astro.url.searchParams;
 const today = ukParts(new Date()).date;
 const month = isMonth(params.get('month')) ? params.get('month')! : today.slice(0, 7);
 const here = `/admin/staff/wages?month=${month}`;
-// Under test a stand-in for Sage can be supplied
-const sage = (role: 'live' | 'test') => (Astro.locals as any).sageWages?.(role) ?? sageFor(env, role);
+// In practice the pretend Sage kept in the practice database; under test a stand-in can be supplied
+const sage = (role: 'live' | 'test') => (practice ? practiceSage(db) : (Astro.locals as any).sageWages?.(role) ?? sageFor(env, role));
 
 let error = '';
 let notReady = false;
@@ -42,7 +43,7 @@ let choices: (number | null)[] = [];
 let cleared: string[] = [];              // people with figures for the month who are not on the statement
 
 try {
-  canPay = await adminHasCapability(db, Astro.locals.user?.email, CAPABILITIES.STAFF_PAY);
+  canPay = await adminHasCapability(main, Astro.locals.user?.email, CAPABILITIES.STAFF_PAY);
 
   if (canPay && Astro.request.method === 'POST') {
     const form = await Astro.request.formData();
@@ -73,9 +74,9 @@ try {
         }
         case 'advance': await addAdvance(db, month, { staffId: data.staff_id, date: data.date, amount: data.amount, note: data.note }, by); return Astro.redirect(here + '&ok=advance');
         case 'remove-advance': await removeAdvance(db, Number(data.id)); return Astro.redirect(here + '&ok=removed');
-        case 'mode': await saveMode(db, data.mode); return Astro.redirect(here + '&ok=mode');
+        case 'mode': if (practice) throw new StaffAdminError('In practice, payments always go to the pretend Sage.'); await saveMode(db, data.mode); return Astro.redirect(here + '&ok=mode');
         case 'record': {
-          const current = await loadMode(db);
+          const current: WagesMode = practice ? 'test' : await loadMode(db);
           if (current === 'dry_run') throw new StaffAdminError('Recording in Sage is switched off. Nothing was sent.');
           if (current === 'live' && data.confirm !== LIVE_CONFIRM) throw new StaffAdminError(`To record in the live Sage business, type ${LIVE_CONFIRM} in the box.`);
           if (!['pay', 'hmrc', 'pension'].includes(data.part)) throw new StaffAdminError('Unknown payment.');
@@ -93,7 +94,7 @@ try {
   if (canPay) {
     plan = await monthPlan(db, month);
     headings = await loadHeadings(db);
-    mode = await loadMode(db);
+    mode = practice ? 'test' : await loadMode(db);
     if (review) {
       const suggestion = await suggestStaff(db, review.rows);
       payroll = suggestion.staff;
@@ -125,7 +126,7 @@ const person = (s: { first_name: string; surname: string }) => `${s.first_name} 
 const headingOf = (nominal: number | null) => headings.find(h => h.nominal_code === nominal)?.ledger_name ?? (nominal ? String(nominal) : '');
 const modeText: Record<WagesMode, string> = {
   dry_run: 'Off: this page works everything out but sends nothing to Sage',
-  test: 'Test: payments are recorded in the Sage test business',
+  test: practice ? 'Practice: payments are recorded in a pretend Sage kept with the practice. Nothing reaches the club\'s Sage' : 'Test: payments are recorded in the Sage test business',
   live: 'Live: payments are recorded in the club\'s Sage accounts',
 };
 const headingGroups = [...new Set(headings.map(h => h.nominal_code))].map(nominal => {
@@ -148,7 +149,7 @@ const unmatched = inSage ? inSage.rows.filter(row => row.verdict === 'unknown-pa
 
 <AdminLayout title="Wages in Sage">
   <h1 style="margin-bottom: 1rem;">Staff</h1>
-  <StaffNav active="wages" />
+  <StaffNav active="wages" practice={practice} />
 
   {notReady && <div class="st-msg st-warn">The wages tables are not in the database yet. Run migrations 071_staff_time.sql, 072_staff_wages.sql and 073_staff_payroll_numbers.sql, then reload this page.</div>}
   {!notReady && !canPay && <div class="st-msg st-warn">This page shows what each person is paid, so it is for the Payroll group only (manager, secretary, treasurer).</div>}
@@ -386,16 +387,18 @@ const unmatched = inSage ? inSage.rows.filter(row => row.verdict === 'unknown-pa
             </div>
           )}
 
-          <details class="st-edit" style="margin-top: 0.9rem;">
-            <summary>Change whether this page sends to Sage</summary>
-            <form method="POST" class="st-row" style="margin-top: 0.5rem;">
-              <input type="hidden" name="_action" value="mode">
-              <select class="st-in" name="mode">
-                {(Object.keys(modeText) as WagesMode[]).map(key => <option value={key} selected={key === mode}>{modeText[key]}</option>)}
-              </select>
-              <button class="st-btn st-btn-sm">Save</button>
-            </form>
-          </details>
+          {!practice && (
+            <details class="st-edit" style="margin-top: 0.9rem;">
+              <summary>Change whether this page sends to Sage</summary>
+              <form method="POST" class="st-row" style="margin-top: 0.5rem;">
+                <input type="hidden" name="_action" value="mode">
+                <select class="st-in" name="mode">
+                  {(Object.keys(modeText) as WagesMode[]).map(key => <option value={key} selected={key === mode}>{modeText[key]}</option>)}
+                </select>
+                <button class="st-btn st-btn-sm">Save</button>
+              </form>
+            </details>
+          )}
         </section>
       )}
 

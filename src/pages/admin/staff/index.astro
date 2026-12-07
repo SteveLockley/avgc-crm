@@ -3,6 +3,7 @@
 // phones for the clock-in app, and where "at the club" is.
 import AdminLayout from '@/layouts/AdminLayout.astro';
 import StaffNav from '@/components/staff/StaffNav.astro';
+import { PRACTICE_APP_URL, staffDatabases } from '@/lib/staff/practice';
 import { CAPABILITIES, adminHasCapability } from '@/lib/permissions';
 import {
   DEPARTMENTS, EMPLOYMENT, StaffAdminError, listDevices, listSites, listStaff, ratesOn, removeSite, resetDevices,
@@ -11,7 +12,8 @@ import {
 import { decideDevice, issueManagerCode, whatsAppCodeLink } from '@/lib/staff/auth';
 import { ukParts } from '@/lib/staff/time';
 
-const db = (Astro.locals.runtime?.env as any)?.DB;
+// The practice copy while practice is on; permissions always from the real database
+const { db, main, practice } = staffDatabases(Astro.locals, Astro.cookies);
 const by = Astro.locals.user?.email || 'unknown';
 const url = Astro.url;
 const today = ukParts(new Date()).date;
@@ -25,9 +27,10 @@ let sites: Awaited<ReturnType<typeof listSites>> = [];
 let rates = new Map<number, PayRate>();
 let history: PayRate[] = [];
 let form: Record<string, any> | null = null;
+let practiceCode: { name: string; code: string } | null = null;
 
 try {
-  canPay = await adminHasCapability(db, Astro.locals.user?.email, CAPABILITIES.STAFF_PAY);
+  canPay = await adminHasCapability(main, Astro.locals.user?.email, CAPABILITIES.STAFF_PAY);
 
   if (Astro.request.method === 'POST') {
     const data = Object.fromEntries((await Astro.request.formData()).entries()) as Record<string, string>;
@@ -45,6 +48,8 @@ try {
           // Opens WhatsApp (in a new tab) with the sign-in message ready for the manager to send
           let issued;
           try { issued = await issueManagerCode(db, Number(data.id)); } catch (e: any) { throw new StaffAdminError(e.message); }
+          // In practice the code is shown here, not sent: there is nobody to send it to but yourself
+          if (practice) { practiceCode = { name: issued.staff.first_name, code: issued.code }; break; }
           return Astro.redirect(whatsAppCodeLink(issued.staff, issued.code));
         }
         case 'reset-phones': await resetDevices(db, Number(data.id)); return Astro.redirect('/admin/staff?ok=reset');
@@ -94,11 +99,17 @@ const leavers = staff.filter(s => !s.active);
 
 <AdminLayout title="Staff">
   <h1 style="margin-bottom: 1rem;">Staff</h1>
-  <StaffNav active="people" />
+  <StaffNav active="people" practice={practice} />
 
   {notReady && <div class="st-msg st-warn">The staff tables are not in the database yet. Run migration 071_staff_time.sql, then reload this page.</div>}
   {ok && <div class="st-msg st-ok">{ok}</div>}
   {error && <div class="st-msg st-err">{error}</div>}
+  {practiceCode && (
+    <div class="st-msg st-ok">
+      Practice sign-in code for {practiceCode.name}: <strong style="font-size: 1.3rem; letter-spacing: 0.15em;">{practiceCode.code}</strong>.
+      On the phone, open <a href={PRACTICE_APP_URL}>{PRACTICE_APP_URL}</a>, enter the mobile number on their record, then this code. It works for two days.
+    </div>
+  )}
 
   {pending.map(device => (
     <div class="st-msg st-warn st-row">

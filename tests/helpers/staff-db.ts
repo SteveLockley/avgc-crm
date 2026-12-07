@@ -19,3 +19,10 @@ export function staffDatabase(): Database.Database {
   }
   return raw;
 }
+
+/** The practice database: the same tables, plus the pretend Sage (migrations/practice/000_practice_base.sql). */
+export function practiceDatabase(): Database.Database {
+  const raw = staffDatabase();
+  raw.exec(fs.readFileSync(path.join(__dirname, '..', '..', 'migrations', 'practice', '000_practice_base.sql'), 'utf8'));
+  return raw;
+}

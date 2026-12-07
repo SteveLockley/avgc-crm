@@ -1,19 +1,33 @@
 ---
 // Tabs and shared styles for the Staff pages in the CRM.
-interface Props { active: 'people' | 'rota' | 'time' | 'wages'; }
-const { active } = Astro.props;
+// While practice is on, every Staff page says so and offers the way out.
+interface Props { active: 'people' | 'rota' | 'time' | 'wages' | 'practice'; practice?: boolean; }
+const { active, practice = false } = Astro.props;
 const tabs = [
   { key: 'people', href: '/admin/staff', label: 'People' },
   { key: 'rota', href: '/admin/staff/rota', label: 'Rota' },
   { key: 'time', href: '/admin/staff/time', label: 'Hours & payroll' },
   { key: 'wages', href: '/admin/staff/wages', label: 'Wages in Sage' },
+  { key: 'practice', href: '/admin/staff/practice', label: 'Practice' },
 ];
 ---
-<nav class="st-tabs">
+{practice && (
+  <div class="st-practice">
+    <strong>Practice.</strong> These pages are showing the practice copy. Nothing here is real, and nothing reaches the club's staff records or Sage.
+    <form method="POST" action="/admin/staff/practice" class="st-inline">
+      <input type="hidden" name="_action" value="leave">
+      <button class="st-btn st-btn-sm">Leave practice</button>
+    </form>
+  </div>
+)}
+<nav class={practice ? 'st-tabs st-tabs-practice' : 'st-tabs'}>
   {tabs.map(tab => <a href={tab.href} class={tab.key === active ? 'st-tab st-tab-on' : 'st-tab'}>{tab.label}</a>)}
 </nav>
 
 <style is:global>
+  .st-practice { background: #7a2e8c; color: #fff; border-radius: 8px; padding: 0.7rem 1rem; margin-bottom: 0.8rem; display: flex; gap: 0.8rem; align-items: center; flex-wrap: wrap; }
+  .st-practice .st-btn { background: #fff; color: #7a2e8c; border-color: #fff; }
+  .st-tabs-practice { border-bottom-color: #7a2e8c; }
   .st-tabs { display: flex; gap: 0.25rem; border-bottom: 2px solid #e2e2e2; margin-bottom: 1.25rem; }
   .st-tab { padding: 0.6rem 1.1rem; text-decoration: none; color: #555; font-weight: 600; border-bottom: 3px solid transparent; margin-bottom: -2px; }
   .st-tab-on { color: #1a4d2e; border-bottom-color: #1a4d2e; }
