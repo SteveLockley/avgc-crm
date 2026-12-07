@@ -166,7 +166,8 @@ describe('fetching the reports', () => {
     await syncDcsReports(db, open(old), store, { by: 'x', max: 100, now: NOW });
     const portal = fakePortal([...month('28-11-2026', '08'), ...old]);
     const status = await syncDcsReports(db, () => signInToDcs('club@example.org', 'right', portal.fetcher), store, { by: 'x', now: NOW });
-    expect(status).toMatchObject({ found: 6, saved: 6 });
+    expect(status.found).toBe(6);
+    expect((await listReports(db)).filter(r => r.report_type !== 'Other').every(r => r.file_path)).toBe(true);   // the new ones first
     expect(portal.calls.filter(c => c.includes('/edocs/'))).toEqual([`GET /customer/edocs/${SESSION}/${CLIENT}`]);
   });
 
@@ -180,6 +181,15 @@ describe('fetching the reports', () => {
     const next = await syncDcsReports(db, open(docs), store, { by: 'x', max: 0, now: NOW });
     expect(next).toMatchObject({ found: 25, error: null });
     expect(await listReports(db)).toHaveLength(40);
+  });
+
+  it('saves fewer when reading a long list, to stay inside the limit on outside requests', async () => {
+    const docs = Array.from({ length: 242 }, (_, i) => ({ id: String(9000 - i), arrived: '01-01-2026 09:00', title: `Report ${i}` }));
+    const { store } = fakeStore();
+    const first = await syncDcsReports(db, open(docs), store, { by: 'x', now: NOW });
+    expect(first).toMatchObject({ found: 242, saved: 11, waiting: 231 });    // 17 pages of the list: (46 - 6 - 17) / 2
+    const next = await syncDcsReports(db, open(docs), store, { by: 'x', now: NOW });
+    expect(next).toMatchObject({ found: 0, saved: 15, waiting: 216 });
   });
 
   it('keeps going when one report cannot be saved, and tries it again next time', async () => {
