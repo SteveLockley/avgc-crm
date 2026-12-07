@@ -272,12 +272,30 @@ describe('clocking in and out', () => {
     await expect(clockIn(db, JESS, here, at('2026-12-07T12:00:00Z'))).rejects.toThrow('already clocked in');
   });
 
-  it('accepts a clock-in from elsewhere or without a location, and flags it', async () => {
-    await clockIn(db, JESS, { lat: 54.97, lng: -1.61, accuracy: 20 }, at('2026-12-07T09:41:00Z'));
-    expect(clocking()).toMatchObject({ in_location: 'out-of-range', shift_id: null });
-    expect(clocking().in_distance_m).toBeGreaterThan(40_000);
+  it('refuses a clock-in away from the club or without a location', async () => {
+    await expect(clockIn(db, JESS, { lat: 54.97, lng: -1.61, accuracy: 20 }, at('2026-12-07T09:41:00Z')))
+      .rejects.toThrow('You can only clock in at the club. This phone shows you about 29 miles away.');
+    // The car park, 400 m off, is not the clubhouse
+    await expect(clockIn(db, JESS, { lat: CLUB.lat + 0.0036, lng: CLUB.lng, accuracy: 10 }, at('2026-12-07T09:41:00Z')))
+      .rejects.toThrow('about 400 metres away');
+    await expect(clockIn(db, JESS, null, at('2026-12-07T09:41:00Z'))).rejects.toThrow('has to share its location');
+    expect(raw.prepare(`SELECT COUNT(*) AS n FROM staff_clockings`).get()).toEqual({ n: 0 });
+  });
+
+  it('allows for a rough position near the edge, and checks nothing when the club has no location set', async () => {
+    // 200 m out with the phone unsure by 80 m: within 150 m once the doubt is allowed for
+    await clockIn(db, JESS, { lat: CLUB.lat + 0.0018, lng: CLUB.lng, accuracy: 80 }, at('2026-12-07T09:41:00Z'));
+    expect(clocking()).toMatchObject({ in_location: 'ok' });
     await clockOut(db, JESS, { position: null }, at('2026-12-07T10:00:00Z'));
-    expect(clocking()).toMatchObject({ out_location: 'no-location', out_method: 'now', clock_out_at: '2026-12-07T10:00:00.000Z' });
+    raw.exec(`DELETE FROM staff_sites`);
+    await clockIn(db, JESS, null, at('2026-12-07T11:00:00Z'));
+    expect(clocking()).toMatchObject({ in_location: 'unchecked' });
+  });
+
+  it('clocks out anywhere, and flags it', async () => {
+    await clockIn(db, JESS, here, at('2026-12-07T09:41:00Z'));
+    await clockOut(db, JESS, { position: { lat: 54.97, lng: -1.61, accuracy: 20 } }, at('2026-12-07T10:00:00Z'));
+    expect(clocking()).toMatchObject({ out_location: 'out-of-range', out_method: 'now', clock_out_at: '2026-12-07T10:00:00.000Z' });
   });
 
   it('clocks out early, but never before clocking in or in the future', async () => {

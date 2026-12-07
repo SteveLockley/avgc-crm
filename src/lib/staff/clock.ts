@@ -70,7 +70,7 @@ export function parsePosition(value: any): Position | null {
   return { lat, lng, accuracy: Number.isFinite(accuracy) && accuracy >= 0 ? accuracy : 0 };
 }
 
-/** Is the phone at the club? Nothing is refused on this; it is recorded for the manager. */
+/** Is the phone at the club? Clocking in is refused away from it (see clockIn); clocking out is only recorded for the manager. */
 export function checkLocation(sites: Site[], position: Position | null): LocationCheck {
   if (sites.length === 0) return { verdict: 'unchecked', distance: null, accuracy: position ? Math.round(position.accuracy) : null };
   if (!position) return { verdict: 'no-location', distance: null, accuracy: null };
@@ -81,6 +81,13 @@ export function checkLocation(sites: Site[], position: Position | null): Locatio
     if (!best || (within && !best.within) || (within === best.within && distance < best.distance)) best = { distance, within };
   }
   return { verdict: best!.within ? 'ok' : 'out-of-range', distance: Math.round(best!.distance), accuracy: Math.round(position.accuracy) };
+}
+
+/** How far away, as people say it: metres nearby, miles further off. */
+function awayBy(metres: number): string {
+  if (metres < 1000) return `about ${Math.max(10, Math.round(metres / 10) * 10)} metres`;
+  const miles = Math.max(1, Math.round(metres / 1609));
+  return `about ${miles} ${miles === 1 ? 'mile' : 'miles'}`;
 }
 
 async function sites(db: any): Promise<Site[]> {
@@ -97,6 +104,14 @@ async function openClocking(db: any, staffId: number): Promise<Clocking | null> 
 export async function clockIn(db: any, staffId: number, position: Position | null, now: Date = new Date()): Promise<void> {
   if (await openClocking(db, staffId)) throw new ClockError('You are already clocked in.');
   const location = checkLocation(await sites(db), position);
+  // Clocking in only works at the club (within a club location's distance, set on the CRM's People page).
+  // Clocking out is never refused: people finish out on the course, or forget, and the manager sees where it was.
+  if (location.verdict === 'no-location') {
+    throw new ClockError('To clock in, this phone has to share its location, so we know you are at the club. Allow location for this app in your phone\'s settings, then try again.');
+  }
+  if (location.verdict === 'out-of-range') {
+    throw new ClockError(`You can only clock in at the club. This phone shows you ${awayBy(location.distance ?? 0)} away. If you are at the club, step outside for a better signal and try again, or ask the manager.`);
+  }
 
   // Tie it to today's rota shift, if they are on the rota about now
   const stamp = now.toISOString();
