@@ -1,0 +1,7 @@
+{
+  "name": "avgc-dcs-reports-cron",
+  "private": true,
+  "scripts": {
+    "deploy": "wrangler deploy"
+  }
+}

@@ -36,23 +36,36 @@ async function graphAuth(env: AzureAppEnv): Promise<{ auth: Record<string, strin
   return { auth, drive: `${GRAPH}/sites/${((await site.json()) as { id: string }).id}/drive/root` };
 }
 
-/** Save `bytes` as folder/name in the IT site's documents; returns the path it was saved under, for reading it back. */
-export async function uploadToSharePoint(env: AzureAppEnv, folder: string, name: string, bytes: Uint8Array, contentType: string): Promise<string> {
-  if (bytes.length > SIMPLE_UPLOAD_MAX) throw new Error('The file is too large to save in one go');
-  const { auth, drive } = await graphAuth(env);
-  const parts = [...folder.split('/').filter(Boolean), name];
-  const put = await fetch(`${drive}:/${parts.map(segment).join('/')}:/content?@microsoft.graph.conflictBehavior=replace`, {
-    method: 'PUT', headers: { ...auth, 'Content-Type': contentType }, body: bytes,
-  });
-  if (!put.ok) throw await failure(`Saving ${name} in SharePoint`, put);
-  return parts.join('/');
+/** Save and read files in the IT site's documents, signing in to Microsoft once however many files are saved. */
+export function sharePointDrive(env: AzureAppEnv) {
+  let signedIn: ReturnType<typeof graphAuth> | null = null;
+  const session = () => (signedIn ??= graphAuth(env));
+  return {
+    /** Save `bytes` as folder/name; returns the path it was saved under, for reading it back. */
+    async upload(folder: string, name: string, bytes: Uint8Array, contentType: string): Promise<string> {
+      if (bytes.length > SIMPLE_UPLOAD_MAX) throw new Error('The file is too large to save in one go');
+      const { auth, drive } = await session();
+      const parts = [...folder.split('/').filter(Boolean), name];
+      const put = await fetch(`${drive}:/${parts.map(segment).join('/')}:/content?@microsoft.graph.conflictBehavior=replace`, {
+        method: 'PUT', headers: { ...auth, 'Content-Type': contentType }, body: bytes,
+      });
+      if (!put.ok) throw await failure(`Saving ${name} in SharePoint`, put);
+      return parts.join('/');
+    },
+    /** Read back a saved file by its path. Null if it is no longer there. */
+    async download(path: string): Promise<Uint8Array | null> {
+      const { auth, drive } = await session();
+      const response = await fetch(`${drive}:/${path.split('/').filter(Boolean).map(segment).join('/')}:/content`, { headers: auth });
+      if (response.status === 404) return null;
+      if (!response.ok) throw await failure('Reading the file from SharePoint', response);
+      return new Uint8Array(await response.arrayBuffer());
+    },
+  };
 }
 
+/** Save `bytes` as folder/name in the IT site's documents; returns the path it was saved under, for reading it back. */
+export const uploadToSharePoint = (env: AzureAppEnv, folder: string, name: string, bytes: Uint8Array, contentType: string) =>
+  sharePointDrive(env).upload(folder, name, bytes, contentType);
+
 /** Read back a file saved with uploadToSharePoint, by its path. Null if it is no longer there. */
-export async function downloadFromSharePoint(env: AzureAppEnv, path: string): Promise<Uint8Array | null> {
-  const { auth, drive } = await graphAuth(env);
-  const response = await fetch(`${drive}:/${path.split('/').filter(Boolean).map(segment).join('/')}:/content`, { headers: auth });
-  if (response.status === 404) return null;
-  if (!response.ok) throw await failure('Reading the file from SharePoint', response);
-  return new Uint8Array(await response.arrayBuffer());
-}
+export const downloadFromSharePoint = (env: AzureAppEnv, path: string) => sharePointDrive(env).download(path);

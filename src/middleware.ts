@@ -77,6 +77,7 @@ const openApiPrefixes = [
   '/api/dojo-payment',        // payment provider callback
   '/api/sage/callback',       // Sage OAuth redirect target — cannot require a session
   '/api/backup',              // nightly backup authenticates with BACKUP_SECRET; admins via Access
+  '/api/dcs-reports',         // daily fetch of the payroll bureau's reports authenticates with DCS_SYNC_SECRET
   '/api/staff',               // staff clock-in app, checks the phone's own sign-in
 ];
 

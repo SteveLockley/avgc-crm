@@ -1,13 +1,14 @@
 ---
 // Tabs and shared styles for the Staff pages in the CRM.
 // While practice is on, every Staff page says so and offers the way out.
-interface Props { active: 'people' | 'rota' | 'time' | 'wages' | 'practice'; practice?: boolean; }
+interface Props { active: 'people' | 'rota' | 'time' | 'wages' | 'reports' | 'practice'; practice?: boolean; }
 const { active, practice = false } = Astro.props;
 const tabs = [
   { key: 'people', href: '/admin/staff', label: 'People' },
   { key: 'rota', href: '/admin/staff/rota', label: 'Rota' },
   { key: 'time', href: '/admin/staff/time', label: 'Hours & payroll' },
   { key: 'wages', href: '/admin/staff/wages', label: 'Wages in Sage' },
+  { key: 'reports', href: '/admin/staff/reports', label: 'DCS reports' },
   { key: 'practice', href: '/admin/staff/practice', label: 'Practice' },
 ];
 ---
