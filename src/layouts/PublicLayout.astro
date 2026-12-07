@@ -104,7 +104,7 @@ const isAdmin = !!Astro.locals.user;
     <div class="header-container">
       <a href="/" class="logo" aria-label="Alnmouth Village Golf Club, home">
         <img src="/logo/avgc-1869-green.png" alt="AVGC 1869, Alnmouth Village Golf Club" class="logo-img logo-on-light" width="462" height="176">
-        <img src="/logo/avgc-1869-gold.png" alt="" class="logo-img logo-on-dark" width="462" height="176">
+        <img src="/logo/avgc-1869-white.png" alt="" class="logo-img logo-on-dark" width="462" height="176">
       </a>
 
       <nav class="nav">
@@ -457,7 +457,7 @@ const isAdmin = !!Astro.locals.user;
       text-decoration: none;
     }
 
-    /* The club's logo: dark green on the white header, gold over a hero picture until the page scrolls */
+    /* The club's logo: dark green on the white header, white (like the menu) over a hero picture until the page scrolls */
     .logo-img {
       display: block;
       height: calc(var(--header-height) - 26px);
@@ -465,7 +465,7 @@ const isAdmin = !!Astro.locals.user;
     }
     .logo-on-dark { display: none; }
     .header-transparent .logo-on-light { display: none; }
-    .header-transparent .logo-on-dark { display: block; filter: drop-shadow(0 1px 3px rgba(0,0,0,0.45)); }
+    .header-transparent .logo-on-dark { display: block; filter: drop-shadow(0 1px 3px rgba(0,0,0,0.5)); }
     .header-transparent.scrolled .logo-on-light { display: block; }
     .header-transparent.scrolled .logo-on-dark { display: none; }
 
