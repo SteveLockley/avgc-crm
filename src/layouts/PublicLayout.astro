@@ -186,6 +186,7 @@ const isAdmin = !!Astro.locals.user;
             <div class="hero-actions">
               <a href="/visitors" class="btn btn-primary btn-large">Plan Your Visit</a>
               <a href="/course" class="btn btn-outline btn-large">Explore the Course</a>
+              <a href="https://www.brsgolf.com/alnmouthvillage/visitor_menu.php" target="_blank" rel="noopener noreferrer" class="btn btn-gold btn-large">Book a Tee Time</a>
             </div>
           )}
         </slot>
@@ -1109,6 +1110,19 @@ const isAdmin = !!Astro.locals.user;
     .btn-outline:hover {
       background: var(--white);
       color: var(--primary);
+    }
+
+    /* Booking: the club's gold, so it stands out from the two beside it */
+    .btn-gold {
+      background: #d9ad37;
+      color: #10241a;
+      border-color: #d9ad37;
+    }
+
+    .btn-gold:hover {
+      background: #c79a22;
+      border-color: #c79a22;
+      transform: translateY(-2px);
     }
 
     .btn-large {
