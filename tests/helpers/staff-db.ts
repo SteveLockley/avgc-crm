@@ -14,7 +14,7 @@ export function staffDatabase(): Database.Database {
     CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT);
     CREATE TABLE audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, user_email TEXT, action TEXT NOT NULL, entity_type TEXT, entity_id INTEGER, details TEXT, created_at TEXT DEFAULT (datetime('now')));
   `);
-  for (const file of ['071_staff_time.sql', '072_staff_wages.sql', '073_staff_payroll_numbers.sql']) {
+  for (const file of ['071_staff_time.sql', '072_staff_wages.sql', '073_staff_payroll_numbers.sql', '074_staff_sheet_sending.sql']) {
     raw.exec(fs.readFileSync(path.join(__dirname, '..', '..', 'migrations', file), 'utf8'));
   }
   return raw;

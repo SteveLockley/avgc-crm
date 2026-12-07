@@ -5,6 +5,7 @@
 import AdminLayout from '@/layouts/AdminLayout.astro';
 import StaffNav from '@/components/staff/StaffNav.astro';
 import { staffDatabases } from '@/lib/staff/practice';
+import { liveSender, senderFor, loadPayrollEmail, savePayrollEmail, sendSheet, sendStatus, sheetFileName, type SendStatus } from '@/lib/staff/sending';
 import { CAPABILITIES, adminHasCapability } from '@/lib/permissions';
 import {
   StaffAdminError, addClocking, closePeriod, currentPayMonth, currentlyIn, editClocking, hoursNumber, listPeriods, listStaff, payMonth,
@@ -14,7 +15,9 @@ import {
 import { addDays, dayLabel, hoursLabel, isDate, isMonth, longDate, monthLabel, payCutoff, shiftMonth, ukParts, weekStart } from '@/lib/staff/time';
 
 // The practice copy while practice is on; permissions always from the real database
-const { db, main, practice } = staffDatabases(Astro.locals, Astro.cookies);
+const { env, db, main, practice } = staffDatabases(Astro.locals, Astro.cookies);
+// Saves the sheet in SharePoint and emails it; under test a stand-in can be supplied
+const sender = (Astro.locals as any).sheetSender ?? liveSender(env);
 const by = Astro.locals.user?.email || 'unknown';
 const params = Astro.url.searchParams;
 const today = ukParts(new Date()).date;
@@ -36,6 +39,8 @@ let periods: PayPeriod[] = [];
 let closed: PayPeriod | null = null;
 let people: StaffRecord[] = [];
 let here = '';
+let status: SendStatus | null = null;
+let payrollEmail: string | null = null;
 
 try {
   canPay = await adminHasCapability(main, Astro.locals.user?.email, CAPABILITIES.STAFF_PAY);
@@ -47,6 +52,17 @@ try {
   here = `/admin/staff/time?${month ? `month=${month}&` : ''}from=${from}&to=${to}`;
 
   // The sheet as a file or a page to print. It carries pay, so it is for the Payroll group.
+  // The copy of the sheet saved in SharePoint when the month was sent, read through the CRM: Payroll group only
+  if (params.has('sheetfile') && month) {
+    if (!canPay) return new Response('Only the Payroll group can open the wages information sheet.', { status: 403 });
+    const saved = await sendStatus(db, month);
+    const bytes = saved?.sheet_file ? await sender.download(saved.sheet_file) : null;
+    if (!bytes) return new Response('There is no copy of this sheet in SharePoint. Send it again from Hours & payroll.', { status: 404 });
+    return new Response(bytes, {
+      headers: { 'Content-Type': 'application/pdf', 'Content-Disposition': `inline; filename="${sheetFileName(month, practice)}"`, 'Cache-Control': 'private, no-store' },
+    });
+  }
+
   if (params.get('download') === 'csv' || params.has('print')) {
     if (!canPay) return new Response('Only the Payroll group can open the wages information sheet.', { status: 403 });
     const out = await payrollSheet(db, from, to, { withPay: true, month });
@@ -75,7 +91,18 @@ try {
           if (!canPay) throw new StaffAdminError('Only the Payroll group can close a pay month.');
           if (!month) throw new StaffAdminError('Choose the pay month first.');
           await closePeriod(db, month, from, to, by);
+          // Closed is closed: if saving or emailing fails, the page says so and offers to send again
+          await sendSheet(db, month, sender, { practice, by });
           return Astro.redirect(`/admin/staff/time?month=${month}&ok=closed`);
+        case 'send-sheet':
+          if (!canPay) throw new StaffAdminError('Only the Payroll group can send the sheet.');
+          if (!month) throw new StaffAdminError('Choose the pay month first.');
+          await sendSheet(db, month, sender, { practice, by });
+          return Astro.redirect(`/admin/staff/time?month=${month}&ok=sent`);
+        case 'payroll-email':
+          if (!canPay) throw new StaffAdminError('Only the Payroll group can change where the sheet is sent.');
+          await savePayrollEmail(db, data.email);
+          return Astro.redirect(`${here}&ok=email`);
       }
     } catch (e) {
       if (!(e instanceof StaffAdminError)) throw e;
@@ -89,6 +116,7 @@ try {
   periods = await listPeriods(db);
   closed = await periodCovering(db, from, to);
   people = await listStaff(db);
+  if (month && canPay) [status, payrollEmail] = await Promise.all([sendStatus(db, month), loadPayrollEmail(db)]);
 } catch (e: any) {
   if (/no such table/i.test(e?.message || '')) notReady = true;
   else throw e;
@@ -96,7 +124,7 @@ try {
 
 const ok = ({
   edited: 'Clocking corrected.', added: 'Hours added.', holiday: 'Holiday pay saved.',
-  closed: 'Month closed. Its hours and holiday pay are now fixed.',
+  closed: 'Month closed. Its hours and holiday pay are now fixed.', sent: 'Sheet sent again.', email: 'Address saved.',
 } as Record<string, string>)[params.get('ok') || ''] || '';
 const time = (iso: string | null) => (iso ? ukParts(iso).time : '');
 const long = month ? monthLabel(month, 'long') : '';
@@ -289,14 +317,36 @@ const usualDates = !!pay && to === ruleDay;
           <a class="st-btn st-btn-plain" href={`${here}&print=1`} target="_blank" rel="noopener">Open the sheet to print or save as a PDF</a>
           <a class="st-btn st-btn-plain" href={`${here}&download=csv`}>Download as a spreadsheet</a>
           {!pay.closed && (
-            <form method="POST" class="st-inline" onsubmit="return confirm('Close this month? Its hours and holiday pay can no longer be changed, and it cannot be sent to payroll again.')">
+            <form method="POST" class="st-inline" onsubmit={`return confirm('Close this month and send the sheet${payrollEmail ? ` to ${payrollEmail}` : ''}? Its hours and holiday pay can no longer be changed, and it cannot be closed again.')`}>
               <input type="hidden" name="_action" value="close">
               <button class="st-btn">Close {long}: sent to payroll</button>
             </form>
           )}
         </div>
       ) : <p class="st-muted">Pay rates, holiday pay, the sheet itself and closing a month are for the Payroll group (manager, secretary, treasurer).</p>}
-      {canPay && !pay.closed && lines.length > 0 && <p class="st-muted" style="margin-top: 0.6rem;">Save the holiday pay before opening the sheet: the sheet shows what has been saved.</p>}
+      {canPay && !pay.closed && lines.length > 0 && <p class="st-muted" style="margin-top: 0.6rem;">Save the holiday pay before closing: the sheet shows what has been saved. Closing saves the sheet as a PDF in SharePoint and emails it from your address, {senderFor(by)}{payrollEmail ? ` to ${payrollEmail}` : ''}.</p>}
+      {canPay && pay.closed && status && (
+        <div class="tm-sent">
+          {status.emailed_at && <p>Emailed to <strong>{status.emailed_to}</strong> on {longDate(ukParts(status.emailed_at).date)} at {ukParts(status.emailed_at).time}.</p>}
+          {status.sheet_file && <p>Saved in SharePoint. <a href={`/admin/staff/time?month=${month}&sheetfile=1`} target="_blank" rel="noopener">Open the sheet sent</a></p>}
+          {!status.emailed_at && !status.sheet_file && !status.send_error && <p class="st-muted">This month was closed before sheets were sent from here.</p>}
+          {status.send_error && <div class="st-msg st-warn">{status.send_error}</div>}
+          <form method="POST" class="st-inline" onsubmit={`return confirm('Save and email the ${long} sheet again${payrollEmail ? ` to ${payrollEmail}` : ''}?')`}>
+            <input type="hidden" name="_action" value="send-sheet">
+            <button class="st-btn st-btn-plain st-btn-sm">{status.emailed_at ? 'Send again' : 'Send the sheet'}</button>
+          </form>
+        </div>
+      )}
+      {canPay && (
+        <details class="st-edit" style="margin-top: 0.9rem;" open={!payrollEmail}>
+          <summary>{payrollEmail ? `The sheet is emailed to ${payrollEmail}` : 'Where to email the sheet'}{practice ? ' (practice)' : ''}</summary>
+          <form method="POST" class="st-row" style="margin-top: 0.5rem;">
+            <input type="hidden" name="_action" value="payroll-email">
+            <label>The payroll bureau's email address <input class="st-in" type="email" name="email" value={payrollEmail || ''} style="width: 18rem;"></label>
+            <button class="st-btn st-btn-sm">Save</button>
+          </form>
+        </details>
+      )}
       {canPay && pay.closed && <p style="margin-top: 0.9rem;">Next, once the bureau's report is back: <a href={`/admin/staff/wages?month=${month}`}>Wages in Sage for {long}</a>.</p>}
     </section>
   )}
@@ -319,3 +369,8 @@ const usualDates = !!pay && to === ruleDay;
     </section>
   )}
 </AdminLayout>
+
+<style is:global>
+  .tm-sent { margin-top: 0.9rem; padding: 0.7rem 1rem; background: #f6f6f4; border-radius: 8px; }
+  .tm-sent p { margin: 0 0 0.4rem; }
+</style>

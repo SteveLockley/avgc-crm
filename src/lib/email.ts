@@ -6,6 +6,7 @@ interface EmailOptions {
   html: string;
   from?: string;
   bcc?: string[]; // blind copies, e.g. a batch of members for a club-wide notice
+  attachments?: { name: string; contentType: string; contentBytes: string }[]; // files, base64; keep the total under 3 MB
   useServiceAccountMailbox?: boolean; // If true, send from service account's own mailbox (for testing)
 }
 
@@ -204,6 +205,12 @@ export async function sendEmail(
         },
       ],
     };
+
+    if (options.attachments?.length) {
+      message.attachments = options.attachments.map(file => ({
+        '@odata.type': '#microsoft.graph.fileAttachment', name: file.name, contentType: file.contentType, contentBytes: file.contentBytes,
+      }));
+    }
 
     if (options.bcc?.length) {
       message.bccRecipients = options.bcc.map(address => ({ emailAddress: { address } }));
